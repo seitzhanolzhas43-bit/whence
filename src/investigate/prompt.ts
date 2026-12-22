@@ -15,6 +15,7 @@ How to investigate
 How to write queries
 - One SELECT per call. Give columns short, readable snake_case names.
 - Return only what the step needs: at most about 30 rows, sorted so the important ones come first, or by date.
+- A record that is still open, such as a delivery that has not arrived, has no result yet. Leave its result empty or leave the row out. Never fill the gap with the last day in the data.
 - Do the arithmetic in SQL. If you want to state a difference, a share, a total or an estimate, a query must return it as a cell. Return amounts as positive numbers when the sentence says "fell by".
 - Give every query a chart that shows its point.
 

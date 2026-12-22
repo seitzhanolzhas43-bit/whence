@@ -8,8 +8,8 @@
     {
       "name": "run_query",
       "input": {
-        "question": "Did sales really fall in March, compared with February and with last year?",
-        "sql": "WITH m AS (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n         SUM(i.quantity * i.unit_price) AS revenue,\n         COUNT(DISTINCT o.order_id) AS orders,\n         COUNT(DISTINCT o.ordered_on) AS days\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  GROUP BY 1\n), v AS (\n  SELECT substr(day, 1, 7) AS month, SUM(sessions) AS visits\n  FROM traffic_daily\n  GROUP BY 1\n)\nSELECT m.month,\n       ROUND(m.revenue, 0) AS revenue,\n       ROUND(ly.revenue, 0) AS revenue_year_before,\n       ROUND(m.revenue - ly.revenue, 0) AS change_vs_year_before,\n       ROUND(ABS(m.revenue - ly.revenue), 0) AS change_vs_year_before_abs,\n       ROUND(100.0 * (m.revenue / ly.revenue - 1), 1) AS change_vs_year_before_pct,\n       ROUND(ABS(m.revenue - pm.revenue), 0) AS change_vs_prev_month_abs,\n       ROUND(ABS(100.0 * (m.revenue / pm.revenue - 1)), 1) AS change_vs_prev_month_pct_abs,\n       ROUND(m.revenue / m.days, 0) AS revenue_per_day,\n       m.orders,\n       ly.orders AS orders_year_before,\n       v.visits,\n       lv.visits AS visits_year_before,\n       ROUND(100.0 * m.orders / v.visits, 2) AS buyers_per_100_visits,\n       ROUND(m.revenue / m.orders, 2) AS avg_order,\n       m.days\nFROM m\nJOIN v ON v.month = m.month\nLEFT JOIN m ly ON ly.month = strftime('%Y-%m', m.month || '-01', '-1 year')\nLEFT JOIN v lv ON lv.month = ly.month\nLEFT JOIN m pm ON pm.month = strftime('%Y-%m', m.month || '-01', '-1 month')\nWHERE m.month >= '2025-01'\nORDER BY m.month",
+        "question": "Did sales really fall in March, allowing for season and month length?",
+        "sql": "WITH m AS (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n         SUM(i.quantity * i.unit_price) AS revenue,\n         COUNT(DISTINCT o.order_id) AS orders,\n         COUNT(DISTINCT o.ordered_on) AS days\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  GROUP BY 1\n)\nSELECT a.month,\n       ROUND(a.revenue) AS revenue,\n       ROUND(b.revenue) AS revenue_year_before,\n       ROUND(a.revenue - b.revenue) AS change_on_year,\n       ROUND(b.revenue - a.revenue) AS shortfall_on_year,\n       ROUND(100.0 * (a.revenue - b.revenue) / b.revenue, 1) AS change_on_year_pct,\n       ROUND(100.0 * (b.revenue - a.revenue) / b.revenue, 1) AS shortfall_on_year_pct,\n       ROUND(a.revenue / a.days) AS revenue_per_day,\n       ROUND(LAG(a.revenue) OVER (ORDER BY a.month) - a.revenue) AS fall_on_prior_month,\n       a.orders,\n       b.orders AS orders_year_before,\n       a.days\nFROM m a\nJOIN m b ON b.month = strftime('%Y-%m', a.month || '-01', '-1 year')\nORDER BY a.month",
         "chart": {
           "kind": "line",
           "x": "month",
@@ -29,19 +29,47 @@
       "input": {
         "step": 1,
         "verdict": "clue",
-        "finding": "Yes, sales fell. March brought in {{s1.r15.revenue|usd}}, down {{s1.r15.change_vs_prev_month_pct_abs|percent}} on February and {{s1.r15.change_vs_year_before_abs|usd}} below last March, although last year March was a rising month. Visits held at {{s1.r15.visits|number}}, but fewer visitors bought and the average order shrank to {{s1.r15.avg_order|usd}}."
+        "finding": "Yes, they fell. March 2026 brought in {{s1.r11.revenue|usd}}, which is {{s1.r11.fall_on_prior_month|usd}} less than February and {{s1.r11.shortfall_on_year_pct|percent}} below March a year earlier. Every other month shown beat the year before, so this is not the season. April recovered to {{s1.r12.revenue|usd}}."
       }
     },
     {
       "name": "run_query",
       "input": {
-        "question": "Which products lost the money in March?",
-        "sql": "WITH s AS (\n  SELECT i.product_id,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-03%' THEN i.quantity * i.unit_price ELSE 0 END) AS mar26,\n         SUM(CASE WHEN o.ordered_on LIKE '2025-03%' THEN i.quantity * i.unit_price ELSE 0 END) AS mar25,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-02%' THEN i.quantity * i.unit_price ELSE 0 END) AS feb26\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  WHERE substr(o.ordered_on, 1, 7) IN ('2025-03', '2026-02', '2026-03')\n  GROUP BY 1\n)\nSELECT p.name AS product,\n       p.category,\n       p.supplier,\n       ROUND(s.mar25, 0) AS march_last_year,\n       ROUND(s.feb26, 0) AS february,\n       ROUND(s.mar26, 0) AS march,\n       ROUND(s.mar26 - s.mar25, 0) AS change_vs_last_march,\n       ROUND(s.mar26 - s.feb26, 0) AS change_vs_february,\n       ROUND(SUM(s.mar26 - s.mar25) OVER (PARTITION BY p.category), 0) AS category_change_vs_last_march,\n       ROUND(SUM(s.mar26 - s.feb26) OVER (PARTITION BY p.category), 0) AS category_change_vs_february,\n       p.list_price,\n       p.discontinued_on\nFROM s\nJOIN products p ON p.product_id = s.product_id\nORDER BY change_vs_last_march\nLIMIT 40",
+        "question": "Which part of the shop lost the money in March?",
+        "sql": "WITH c AS (\n  SELECT p.category,\n         SUM(CASE WHEN o.ordered_on LIKE '2025-03-%' THEN i.quantity * i.unit_price ELSE 0 END) AS march_2025,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-02-%' THEN i.quantity * i.unit_price ELSE 0 END) AS february_2026,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-03-%' THEN i.quantity * i.unit_price ELSE 0 END) AS march_2026\n  FROM order_items i\n  JOIN orders o ON o.order_id = i.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY p.category\n)\nSELECT category,\n       ROUND(march_2025) AS march_2025,\n       ROUND(february_2026) AS february_2026,\n       ROUND(march_2026) AS march_2026,\n       ROUND(march_2025 - march_2026) AS fell_on_year,\n       ROUND(100.0 * (march_2025 - march_2026) / march_2025, 1) AS fell_on_year_pct,\n       ROUND(100.0 * (march_2025 - march_2026) / SUM(march_2025 - march_2026) OVER (), 1) AS share_of_fall_pct,\n       ROUND(february_2026 - march_2026) AS fell_on_february\nFROM c\nORDER BY fell_on_year DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "category",
+          "y": [
+            "march_2025",
+            "march_2026"
+          ],
+          "unit": "usd",
+          "highlight": [
+            "Tents"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 2,
+        "verdict": "clue",
+        "finding": "The loss sits in a few places. Tents fell by {{s2.r1.fell_on_year|usd}} against last March, {{s2.r1.share_of_fall_pct|percent}} of the whole drop, and sleep gear by {{s2.r2.fell_on_year|usd}}. Footwear, packs and clothing all sold slightly more than a year earlier."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Which products fell most, and were they in stock?",
+        "sql": "WITH s AS (\n  SELECT i.product_id,\n         SUM(CASE WHEN o.ordered_on LIKE '2025-03-%' THEN i.quantity * i.unit_price ELSE 0 END) AS march_2025,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-03-%' THEN i.quantity * i.unit_price ELSE 0 END) AS march_2026\n  FROM order_items i\n  JOIN orders o ON o.order_id = i.order_id\n  GROUP BY i.product_id\n), k AS (\n  SELECT product_id,\n         SUM(CASE WHEN day LIKE '2026-03-%' AND units_on_hand = 0 THEN 1 ELSE 0 END) AS days_sold_out,\n         MIN(CASE WHEN day >= '2026-02-01' AND units_on_hand = 0 THEN day END) AS first_day_sold_out\n  FROM stock_daily\n  WHERE day BETWEEN '2026-02-01' AND '2026-03-31'\n  GROUP BY product_id\n)\nSELECT p.name AS product,\n       p.category,\n       p.supplier,\n       ROUND(s.march_2025) AS march_2025,\n       ROUND(s.march_2026) AS march_2026,\n       ROUND(s.march_2025 - s.march_2026) AS fell_on_year,\n       ROUND(100.0 * SUM(s.march_2025 - s.march_2026) OVER (ORDER BY s.march_2025 - s.march_2026 DESC)\n             / SUM(s.march_2025 - s.march_2026) OVER (), 1) AS running_share_of_fall_pct,\n       COALESCE(k.days_sold_out, 0) AS days_sold_out_in_march,\n       k.first_day_sold_out,\n       p.discontinued_on\nFROM s\nJOIN products p ON p.product_id = s.product_id\nLEFT JOIN k ON k.product_id = s.product_id\nORDER BY fell_on_year DESC\nLIMIT 12",
         "chart": {
           "kind": "bar",
           "x": "product",
           "y": [
-            "change_vs_last_march"
+            "march_2025",
+            "march_2026"
           ],
           "unit": "usd",
           "highlight": []
@@ -49,31 +77,21 @@
       }
     },
     {
-      "name": "run_query",
+      "name": "record_finding",
       "input": {
-        "question": "Were the three Northvale tents in stock during the first months of the year?",
-        "sql": "SELECT date(s.day, '-' || ((strftime('%w', s.day) + 6) % 7) || ' days') AS week_start,\n       SUM(CASE WHEN p.name LIKE 'Cairn Two%' AND s.day = w.last_day THEN s.units_on_hand END) AS two_person_stock,\n       SUM(CASE WHEN p.name LIKE 'Cairn Three%' AND s.day = w.last_day THEN s.units_on_hand END) AS three_person_stock,\n       SUM(CASE WHEN p.name LIKE 'Fellside%' AND s.day = w.last_day THEN s.units_on_hand END) AS solo_stock,\n       SUM(CASE WHEN s.units_on_hand = 0 THEN 1 ELSE 0 END) AS sold_out_tent_days\nFROM stock_daily s\nJOIN products p ON p.product_id = s.product_id\nJOIN (\n  SELECT date(day, '-' || ((strftime('%w', day) + 6) % 7) || ' days') AS wk, MAX(day) AS last_day\n  FROM stock_daily\n  GROUP BY 1\n) w ON w.wk = date(s.day, '-' || ((strftime('%w', s.day) + 6) % 7) || ' days')\nWHERE p.supplier = 'Northvale Textiles'\n  AND s.day >= '2026-01-05'\nGROUP BY 1\nORDER BY 1",
-        "chart": {
-          "kind": "line",
-          "x": "week_start",
-          "y": [
-            "two_person_stock",
-            "three_person_stock",
-            "solo_stock"
-          ],
-          "unit": "number",
-          "highlight": []
-        }
+        "step": 3,
+        "verdict": "clue",
+        "finding": "Three tents from one supplier, Northvale Textiles, account for {{s3.r3.running_share_of_fall_pct|percent}} of the net fall. All three were sold out for {{s3.r1.days_sold_out_in_march|number}} days of March. The Driftpace shoe was discontinued last year, so its absence was planned, and footwear as a whole still grew."
       }
     },
     {
       "name": "run_query",
       "input": {
-        "question": "Did the restock deliveries for these tents arrive on time?",
-        "sql": "SELECT p.name || ', ordered ' || po.placed_on AS delivery,\n       p.name AS product,\n       po.units,\n       po.placed_on,\n       po.expected_on,\n       po.received_on,\n       p.lead_time_days AS normal_days,\n       CAST(julianday(po.expected_on) - julianday(po.placed_on) AS INTEGER) AS promised_days,\n       CAST(julianday(COALESCE(po.received_on, '2026-04-30')) - julianday(po.placed_on) AS INTEGER) AS actual_days,\n       CAST(julianday(COALESCE(po.received_on, '2026-04-30')) - julianday(po.expected_on) AS INTEGER) AS days_late,\n       (SELECT s.units_on_hand FROM stock_daily s WHERE s.product_id = p.product_id AND s.day = po.placed_on) AS stock_when_ordered,\n       (SELECT MIN(s.day) FROM stock_daily s WHERE s.product_id = p.product_id AND s.units_on_hand = 0 AND s.day >= po.placed_on AND s.day <= COALESCE(po.received_on, '2026-04-30')) AS first_sold_out_day,\n       (SELECT COUNT(*) FROM stock_daily s WHERE s.product_id = p.product_id AND s.units_on_hand = 0 AND s.day BETWEEN '2026-03-01' AND '2026-03-31') AS sold_out_days_in_march\nFROM purchase_orders po\nJOIN products p ON p.product_id = po.product_id\nWHERE p.supplier = 'Northvale Textiles'\nORDER BY po.placed_on DESC, p.name\nLIMIT 24",
+        "question": "Why were the three tents not restocked in time?",
+        "sql": "SELECT po.po_id AS purchase_order,\n       p.name AS product,\n       po.units,\n       po.placed_on,\n       po.expected_on,\n       po.received_on,\n       p.lead_time_days AS normal_lead_days,\n       CAST(julianday(po.received_on) - julianday(po.placed_on) AS INTEGER) AS actual_lead_days,\n       CAST(julianday(po.received_on) - julianday(po.expected_on) AS INTEGER) AS days_late,\n       (SELECT s.units_on_hand FROM stock_daily s\n         WHERE s.product_id = po.product_id AND s.day = po.placed_on) AS stock_when_ordered,\n       (SELECT MIN(s.day) FROM stock_daily s\n         WHERE s.product_id = po.product_id AND s.units_on_hand = 0\n           AND s.day BETWEEN '2026-02-01' AND '2026-04-30') AS sold_out_from,\n       (SELECT COUNT(*) FROM stock_daily s\n         WHERE s.product_id = po.product_id AND s.units_on_hand = 0\n           AND s.day BETWEEN '2026-02-01' AND '2026-04-30') AS days_sold_out\nFROM purchase_orders po\nJOIN products p ON p.product_id = po.product_id\nWHERE p.supplier = 'Northvale Textiles'\n  AND po.placed_on >= '2025-09-01'\nORDER BY po.placed_on DESC, days_late DESC\nLIMIT 24",
         "chart": {
-          "kind": "bar",
-          "x": "delivery",
+          "kind": "table",
+          "x": "product",
           "y": [
             "days_late"
           ],
@@ -85,60 +103,26 @@
     {
       "name": "record_finding",
       "input": {
-        "step": 2,
-        "verdict": "clue",
-        "finding": "The loss is concentrated. Three tents, all from Northvale Textiles, lost the most: {{s2.r1.product|text}} went from {{s2.r1.march_last_year|usd}} last March to {{s2.r1.march|usd}}, {{s2.r2.product|text}} from {{s2.r2.march_last_year|usd}} to {{s2.r2.march|usd}}, and {{s2.r3.product|text}} from {{s2.r3.march_last_year|usd}} to {{s2.r3.march|usd}}. The two tents from another supplier grew."
-      }
-    },
-    {
-      "name": "record_finding",
-      "input": {
-        "step": 3,
-        "verdict": "clue",
-        "finding": "They were not unpopular, they were gone. Two of the tents had run out by the week of {{s3.r7.week_start|date}} and the third a week later. Stock stayed at {{s3.r9.two_person_stock|number}} for all three until the week of {{s3.r13.week_start|date}}."
-      }
-    },
-    {
-      "name": "record_finding",
-      "input": {
         "step": 4,
         "verdict": "cause",
-        "finding": "The big spring order for all three tents was placed on {{s4.r4.placed_on|date}} and promised for {{s4.r4.expected_on|date}}. It arrived on {{s4.r4.received_on|date}}, {{s4.r4.days_late|number}} days late. Each tent was sold out for {{s4.r4.sold_out_days_in_march|number}} days of March. The earlier deliveries listed here came within {{s4.r6.days_late|number}} days of the promise."
+        "finding": "The spring refill for all three tents was ordered on {{s4.r3.placed_on|date}} and promised for {{s4.r3.expected_on|date}}. It arrived on {{s4.r3.received_on|date}}, {{s4.r3.days_late|number}} days late. Earlier deliveries from this supplier ran at most two days late. There was also little slack: the two Cairn tents sold out days before the promised date."
       }
     },
     {
       "name": "run_query",
       "input": {
-        "question": "Did fewer visits or weaker advertising cause the fall?",
-        "sql": "WITH v AS (\n  SELECT channel,\n         SUM(CASE WHEN day LIKE '2025-03%' THEN sessions ELSE 0 END) AS v25,\n         SUM(CASE WHEN day LIKE '2026-03%' THEN sessions ELSE 0 END) AS v26,\n         SUM(CASE WHEN day LIKE '2025-03%' THEN ad_spend ELSE 0 END) AS a25,\n         SUM(CASE WHEN day LIKE '2026-03%' THEN ad_spend ELSE 0 END) AS a26\n  FROM traffic_daily\n  GROUP BY 1\n), r AS (\n  SELECT o.channel,\n         SUM(CASE WHEN o.ordered_on LIKE '2025-03%' THEN i.quantity * i.unit_price ELSE 0 END) AS r25,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-03%' THEN i.quantity * i.unit_price ELSE 0 END) AS r26\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  GROUP BY 1\n), c AS (\n  SELECT v.channel, v25, v26, a25, a26, r25, r26, (v25 - v26) * r25 / v25 AS loss\n  FROM v\n  JOIN r ON r.channel = v.channel\n), t AS (\n  SELECT * FROM c\n  UNION ALL\n  SELECT 'All channels', SUM(v25), SUM(v26), SUM(a25), SUM(a26), SUM(r25), SUM(r26), SUM(loss) FROM c\n)\nSELECT channel,\n       v25 AS visits_last_march,\n       v26 AS visits_this_march,\n       ROUND(100.0 * (v26 - v25) / v25, 1) AS visits_change_pct,\n       ROUND(a25, 0) AS ad_spend_last_march,\n       ROUND(a26, 0) AS ad_spend_this_march,\n       ROUND(r25 - r26, 0) AS sales_fell_by,\n       ROUND(loss, 0) AS fall_explained_by_visits,\n       ROUND(100.0 * loss / (SELECT SUM(r25 - r26) FROM c), 1) AS share_of_total_fall_pct\nFROM t\nORDER BY channel = 'All channels' DESC, sales_fell_by DESC",
+        "question": "Did fewer visitors, or less advertising, cause the fall?",
+        "sql": "WITH t AS (\n  SELECT channel,\n         SUM(CASE WHEN day LIKE '2025-03-%' THEN sessions ELSE 0 END) AS v25,\n         SUM(CASE WHEN day LIKE '2026-03-%' THEN sessions ELSE 0 END) AS v26,\n         SUM(CASE WHEN day LIKE '2025-03-%' THEN ad_spend ELSE 0 END) AS a25,\n         SUM(CASE WHEN day LIKE '2026-02-%' THEN ad_spend ELSE 0 END) AS afeb,\n         SUM(CASE WHEN day LIKE '2026-03-%' THEN ad_spend ELSE 0 END) AS a26\n  FROM traffic_daily\n  GROUP BY channel\n), r AS (\n  SELECT o.channel,\n         COUNT(DISTINCT CASE WHEN o.ordered_on LIKE '2025-03-%' THEN o.order_id END) AS o25,\n         COUNT(DISTINCT CASE WHEN o.ordered_on LIKE '2026-03-%' THEN o.order_id END) AS o26,\n         SUM(CASE WHEN o.ordered_on LIKE '2025-03-%' THEN i.quantity * i.unit_price ELSE 0 END) AS r25,\n         SUM(CASE WHEN o.ordered_on LIKE '2026-03-%' THEN i.quantity * i.unit_price ELSE 0 END) AS r26\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  GROUP BY o.channel\n), j AS (\n  SELECT t.*, r.o25, r.o26, r.r25, r.r26 FROM t JOIN r ON r.channel = t.channel\n  UNION ALL\n  SELECT 'All channels', SUM(v25), SUM(v26), SUM(a25), SUM(afeb), SUM(a26),\n         SUM(o25), SUM(o26), SUM(r25), SUM(r26)\n  FROM t JOIN r ON r.channel = t.channel\n)\nSELECT channel,\n       v25 AS visits_march_2025,\n       v26 AS visits_march_2026,\n       ROUND(100.0 * (v26 - v25) / v25, 1) AS visits_change_pct,\n       ROUND(a25) AS ads_march_2025,\n       ROUND(afeb) AS ads_february_2026,\n       ROUND(a26) AS ads_march_2026,\n       ROUND(100.0 * o25 / v25, 2) AS buyers_pct_march_2025,\n       ROUND(100.0 * o26 / v26, 2) AS buyers_pct_march_2026,\n       ROUND(r25 / o25, 2) AS order_value_march_2025,\n       ROUND(r26 / o26, 2) AS order_value_march_2026,\n       ROUND(r25 - r26) AS revenue_fell_by,\n       ROUND(MAX(0, v25 - v26) * r25 / v25) AS loss_from_fewer_visits\nFROM j\nORDER BY channel = 'All channels' DESC, revenue_fell_by DESC",
         "chart": {
           "kind": "bar",
           "x": "channel",
           "y": [
-            "visits_last_march",
-            "visits_this_march"
+            "visits_march_2025",
+            "visits_march_2026"
           ],
           "unit": "number",
-          "highlight": []
-        }
-      }
-    },
-    {
-      "name": "run_query",
-      "input": {
-        "question": "How much of what sells with these tents was lost along with them?",
-        "sql": "WITH t AS (\n  SELECT DISTINCT i.order_id\n  FROM order_items i\n  JOIN products p ON p.product_id = i.product_id\n  WHERE p.supplier = 'Northvale Textiles'\n), l AS (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n         p.supplier = 'Northvale Textiles' AS is_tent,\n         t.order_id IS NOT NULL AS with_tent,\n         i.quantity * i.unit_price AS rev,\n         o.order_id\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  LEFT JOIN t ON t.order_id = o.order_id\n  WHERE o.ordered_on >= '2025-01-01'\n)\nSELECT month,\n       ROUND(SUM(CASE WHEN is_tent THEN rev ELSE 0 END), 0) AS the_three_tents,\n       ROUND(SUM(CASE WHEN with_tent AND NOT is_tent THEN rev ELSE 0 END), 0) AS other_items_in_same_orders,\n       ROUND(SUM(CASE WHEN NOT with_tent THEN rev ELSE 0 END), 0) AS orders_without_them,\n       COUNT(DISTINCT CASE WHEN with_tent THEN order_id END) AS orders_with_them\nFROM l\nGROUP BY 1\nORDER BY 1",
-        "chart": {
-          "kind": "line",
-          "x": "month",
-          "y": [
-            "the_three_tents",
-            "other_items_in_same_orders",
-            "orders_without_them"
-          ],
-          "unit": "usd",
           "highlight": [
-            "2026-03"
+            "All channels"
           ]
         }
       }
@@ -148,38 +132,48 @@
       "input": {
         "step": 5,
         "verdict": "ruled_out",
-        "finding": "Visits did not cause it. Social ads look guilty, with visits down from {{s5.r6.visits_last_march|number}} to {{s5.r6.visits_this_march|number}}, but at last March's sales per visit that costs about {{s5.r6.fall_explained_by_visits|usd}}, or {{s5.r6.share_of_total_fall_pct|percent}} of the fall. Other channels made up the visits, and sales fell in every channel."
+        "finding": "Traffic did not cause it. Total visits were level at {{s5.r1.visits_march_2026|number}}. Social ads were cut and their visits fell, but at last year's revenue per visit that explains only about {{s5.r6.loss_from_fewer_visits|usd}} (my estimate). What changed: fewer visitors bought, {{s5.r1.buyers_pct_march_2026|percent}} against {{s5.r1.buyers_pct_march_2025|percent}}, and orders were smaller."
       }
     },
     {
       "name": "run_query",
       "input": {
-        "question": "What would March have brought in with the tents in stock?",
-        "sql": "WITH t AS (\n  SELECT DISTINCT i.order_id\n  FROM order_items i\n  JOIN products p ON p.product_id = i.product_id\n  WHERE p.supplier = 'Northvale Textiles'\n), l AS (\n  SELECT CASE\n           WHEN t.order_id IS NULL THEN 'Orders without them'\n           WHEN p.supplier = 'Northvale Textiles' THEN 'The three tents'\n           ELSE 'Other items in the same orders'\n         END AS part,\n         substr(o.ordered_on, 1, 7) AS month,\n         i.quantity * i.unit_price AS rev,\n         i.quantity * (i.unit_price - p.unit_cost) AS margin\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  LEFT JOIN t ON t.order_id = o.order_id\n), s AS (\n  SELECT part,\n         SUM(CASE WHEN month = '2025-03' THEN rev ELSE 0 END) AS mar25,\n         SUM(CASE WHEN month = '2026-03' THEN rev ELSE 0 END) AS mar26,\n         1.0 * SUM(CASE WHEN month IN ('2026-01', '2026-04') THEN rev ELSE 0 END)\n             / SUM(CASE WHEN month IN ('2025-01', '2025-04') THEN rev ELSE 0 END) AS growth,\n         SUM(CASE WHEN month = '2025-03' THEN margin ELSE 0 END)\n             / SUM(CASE WHEN month = '2025-03' THEN rev ELSE 0 END) AS margin_rate\n  FROM l\n  GROUP BY 1\n), u AS (\n  SELECT part, mar25, mar26, growth, mar25 * growth AS expected,\n         (mar25 * growth - mar26) * margin_rate AS lost_margin\n  FROM s\n  UNION ALL\n  SELECT 'Tents and items bought with them', SUM(mar25), SUM(mar26), SUM(mar25 * growth) / SUM(mar25), SUM(mar25 * growth),\n         SUM((mar25 * growth - mar26) * margin_rate)\n  FROM s\n  WHERE part <> 'Orders without them'\n)\nSELECT part,\n       ROUND(mar25, 0) AS last_march,\n       ROUND(mar26, 0) AS this_march,\n       ROUND(ABS(mar26 - mar25), 0) AS change_vs_last_march_abs,\n       ROUND(100.0 * ABS(mar26 / mar25 - 1), 1) AS change_pct_abs,\n       ROUND(100.0 * (growth - 1), 1) AS growth_in_normal_months_pct,\n       ROUND(expected, 0) AS expected_this_march,\n       ROUND(expected - mar26, 0) AS estimated_shortfall,\n       ROUND(lost_margin, 0) AS estimated_lost_gross_profit\nFROM u\nORDER BY estimated_shortfall DESC",
+        "question": "How much did the tent gap cost, including gear bought along with tents?",
+        "sql": "WITH lines AS (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n         o.order_id,\n         p.name,\n         p.supplier = 'Northvale Textiles' AND p.category = 'Tents' AS is_tent,\n         MAX(p.supplier = 'Northvale Textiles' AND p.category = 'Tents')\n           OVER (PARTITION BY o.order_id) AS has_tent,\n         i.quantity * i.unit_price AS revenue\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  WHERE substr(o.ordered_on, 1, 7) IN ('2025-03', '2026-03', '2025-04', '2026-04')\n), g AS (\n  SELECT CASE WHEN is_tent THEN 'Northvale tents'\n              WHEN has_tent THEN 'Other gear in the same orders'\n              WHEN name = 'Driftpace Trail Runner' THEN 'Discontinued Driftpace shoe'\n              ELSE 'All other sales' END AS part,\n         SUM(CASE WHEN month = '2025-03' THEN revenue ELSE 0 END) AS m25,\n         SUM(CASE WHEN month = '2026-03' THEN revenue ELSE 0 END) AS m26,\n         SUM(CASE WHEN month = '2025-04' THEN revenue ELSE 0 END) AS a25,\n         SUM(CASE WHEN month = '2026-04' THEN revenue ELSE 0 END) AS a26\n  FROM lines\n  GROUP BY 1\n)\nSELECT part,\n       ROUND(m25) AS march_2025,\n       ROUND(m26) AS march_2026,\n       ROUND(m25 - m26) AS fell_by,\n       ROUND(100.0 * (m25 - m26) / SUM(m25 - m26) OVER (), 1) AS share_of_fall_pct,\n       ROUND(SUM(m25 - m26) OVER (ORDER BY m25 - m26 DESC)) AS running_fall,\n       ROUND(100.0 * SUM(m25 - m26) OVER (ORDER BY m25 - m26 DESC) / SUM(m25 - m26) OVER (), 1) AS running_share_pct,\n       ROUND(a25) AS april_2025,\n       ROUND(a26) AS april_2026\nFROM g\nORDER BY fell_by DESC",
         "chart": {
           "kind": "bar",
           "x": "part",
           "y": [
-            "expected_this_march",
-            "this_march"
+            "march_2025",
+            "march_2026"
           ],
           "unit": "usd",
           "highlight": [
-            "Tents and items bought with them"
+            "Northvale tents",
+            "Other gear in the same orders"
           ]
         }
       }
     },
     {
+      "name": "record_finding",
+      "input": {
+        "step": 6,
+        "verdict": "cause",
+        "finding": "Sales of the three tents fell by {{s6.r1.fell_by|usd}}, or {{s6.r1.share_of_fall_pct|percent}} of the drop. Gear bought in the same orders as those tents fell by another {{s6.r2.fell_by|usd}}. Some of those shoppers may have bought gear on its own instead: other sales rose to {{s6.r4.march_2026|usd}}. In April, with stock back, tents beat the year before."
+      }
+    },
+    {
       "name": "run_query",
       "input": {
-        "question": "Could the same tents run out again this summer?",
-        "sql": "WITH sold AS (\n  SELECT i.product_id, SUM(i.quantity) / 30.0 AS per_day\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  WHERE o.ordered_on BETWEEN '2026-04-01' AND '2026-04-30'\n  GROUP BY 1\n), stock AS (\n  SELECT product_id, units_on_hand\n  FROM stock_daily\n  WHERE day = (SELECT MAX(day) FROM stock_daily)\n), po AS (\n  SELECT product_id, SUM(units) AS units, MIN(expected_on) AS expected_on\n  FROM purchase_orders\n  WHERE received_on IS NULL\n  GROUP BY 1\n)\nSELECT p.name AS product,\n       stock.units_on_hand AS in_stock_now,\n       ROUND(sold.per_day, 1) AS sold_per_day_in_april,\n       CAST(stock.units_on_hand / sold.per_day AS INTEGER) AS days_of_stock,\n       date('2026-04-30', '+' || CAST(stock.units_on_hand / sold.per_day AS INTEGER) || ' days') AS runs_out_on,\n       COALESCE(po.units, 0) AS units_on_order,\n       po.expected_on AS delivery_promised,\n       date(po.expected_on, '+32 days') AS delivery_if_late_like_spring,\n       CAST(julianday(po.expected_on, '+32 days') - julianday('2026-04-30') - stock.units_on_hand / sold.per_day AS INTEGER) AS sold_out_days_if_late,\n       date('2026-04-30', '+' || (CAST(stock.units_on_hand / sold.per_day AS INTEGER) - p.lead_time_days) || ' days') AS latest_order_day_if_on_time,\n       date('2026-04-30', '+' || (CAST(stock.units_on_hand / sold.per_day AS INTEGER) - p.lead_time_days - 32) || ' days') AS latest_order_day_if_late\nFROM products p\nJOIN sold ON sold.product_id = p.product_id\nJOIN stock ON stock.product_id = p.product_id\nLEFT JOIN po ON po.product_id = p.product_id\nWHERE p.supplier = 'Northvale Textiles'\nORDER BY days_of_stock",
+        "question": "Could the same tents run out again before the next delivery?",
+        "sql": "WITH sold AS (\n  SELECT i.product_id, SUM(i.quantity) / 30.0 AS per_day\n  FROM order_items i\n  JOIN orders o ON o.order_id = i.order_id\n  WHERE o.ordered_on BETWEEN '2026-04-01' AND '2026-04-30'\n  GROUP BY i.product_id\n), last_year AS (\n  SELECT i.product_id, SUM(i.quantity) / 61.0 AS per_day\n  FROM order_items i\n  JOIN orders o ON o.order_id = i.order_id\n  WHERE o.ordered_on BETWEEN '2025-05-01' AND '2025-06-30'\n  GROUP BY i.product_id\n), stock AS (\n  SELECT product_id, day, units_on_hand\n  FROM stock_daily\n  WHERE day = (SELECT MAX(day) FROM stock_daily)\n), po AS (\n  SELECT product_id, SUM(units) AS units, MIN(expected_on) AS expected_on\n  FROM purchase_orders\n  WHERE received_on IS NULL\n  GROUP BY product_id\n)\nSELECT p.name AS product,\n       stock.units_on_hand AS units_in_stock,\n       ROUND(sold.per_day, 1) AS sold_per_day_april,\n       ROUND(last_year.per_day, 1) AS sold_per_day_may_june_2025,\n       CAST(stock.units_on_hand / sold.per_day AS INTEGER) AS days_of_stock,\n       date(stock.day, '+' || CAST(stock.units_on_hand / sold.per_day AS INTEGER) || ' days') AS stock_lasts_until,\n       po.units AS units_on_order,\n       po.expected_on AS delivery_promised,\n       date(po.expected_on, '+32 days') AS delivery_if_late_again,\n       p.lead_time_days + 32 AS lead_days_if_late_again,\n       CAST(ROUND(sold.per_day * (p.lead_time_days + 32)) AS INTEGER) AS reorder_at_units\nFROM products p\nJOIN stock ON stock.product_id = p.product_id\nJOIN sold ON sold.product_id = p.product_id\nLEFT JOIN last_year ON last_year.product_id = p.product_id\nLEFT JOIN po ON po.product_id = p.product_id\nWHERE p.supplier = 'Northvale Textiles'\n  AND p.category = 'Tents'\nORDER BY days_of_stock",
         "chart": {
           "kind": "bar",
           "x": "product",
           "y": [
-            "days_of_stock"
+            "units_in_stock",
+            "reorder_at_units"
           ],
           "unit": "number",
           "highlight": []
@@ -189,58 +183,42 @@
     {
       "name": "record_finding",
       "input": {
-        "step": 6,
-        "verdict": "clue",
-        "finding": "Campers buy other gear with a tent, and that went too. Orders that included one of the three tents fell from {{s6.r3.orders_with_them|number}} last March to {{s6.r15.orders_with_them|number}}, and the other items in those orders fell from {{s6.r3.other_items_in_same_orders|usd}} to {{s6.r15.other_items_in_same_orders|usd}}. Orders without these tents rose."
-      }
-    },
-    {
-      "name": "record_finding",
-      "input": {
         "step": 7,
-        "verdict": "cause",
-        "finding": "My estimate: with the tents in stock, they and the items bought with them would have added about {{s7.r1.estimated_shortfall|usd}} in sales and {{s7.r1.estimated_lost_gross_profit|usd}} in gross profit. All other orders brought in {{s7.r4.this_march|usd}} against {{s7.r4.expected_this_march|usd}} expected, so the rest of the shop was on track."
-      }
-    },
-    {
-      "name": "record_finding",
-      "input": {
-        "step": 8,
         "verdict": "clue",
-        "finding": "It can happen again. At April's pace the {{s8.r1.product|text}} runs out on {{s8.r1.runs_out_on|date}}. If its next delivery is as late as the spring one, it is sold out for about {{s8.r1.sold_out_days_if_late|number}} days. The {{s8.r3.product|text}} has {{s8.r3.days_of_stock|number}} days of stock and nothing on order."
+        "finding": "It could happen again. At April's pace the Cairn Two-Person lasts until about {{s7.r1.stock_lasts_until|date}}. Its next delivery is promised for {{s7.r1.delivery_promised|date}}, but the same delay would push it to {{s7.r1.delivery_if_late_again|date}}. The Solo faces the same gap, and the Three-Person has nothing on order."
       }
     },
     {
       "name": "answer",
       "input": {
         "answerable": true,
-        "headline": "Sales fell because your three Northvale tents were sold out for almost all of March: their spring delivery came {{s4.r4.days_late|number}} days late.",
+        "headline": "Sales fell because three best-selling tents were sold out for almost all of March, after the supplier delivered the spring refill {{s4.r3.days_late|number}} days late.",
         "key_figures": [
           {
-            "value": "{{s1.r15.change_vs_year_before_abs|usd}}",
-            "label": "Fall in sales against last March"
+            "value": "{{s1.r11.shortfall_on_year|usd}}",
+            "label": "Less revenue than in March 2025"
           },
           {
-            "value": "{{s7.r1.estimated_shortfall|usd}}",
-            "label": "Estimated sales lost to the empty shelves"
+            "value": "{{s6.r1.share_of_fall_pct|percent}}",
+            "label": "Share of that fall from the three tents"
           },
           {
-            "value": "{{s4.r4.sold_out_days_in_march|number}}",
-            "label": "Days in March each of the three tents was sold out"
+            "value": "{{s3.r1.days_sold_out_in_march|number}}",
+            "label": "Days in March the tents were sold out"
           }
         ],
-        "explanation": "March sales were {{s1.r15.revenue|usd}}, down {{s1.r15.change_vs_prev_month_pct_abs|percent}} on February. The spring tent order was promised for {{s4.r4.expected_on|date}} but arrived on {{s4.r4.received_on|date}}. Sales of the three tents and the gear bought with them fell by {{s7.r1.change_vs_last_march_abs|usd}} against last March, more than the whole fall, while all other orders grew by {{s7.r4.change_pct_abs|percent}}. Visits were level with last year, and the drop in social ads explains at most {{s5.r6.share_of_total_fall_pct|percent}} of the fall. Once the tents were back, April sales reached {{s1.r16.revenue|usd}}.",
+        "explanation": "March revenue was {{s1.r11.revenue|usd}}, down {{s1.r11.shortfall_on_year_pct|percent}} on a year earlier. The three Northvale Textiles tents alone sold {{s6.r1.fell_by|usd}} less, and gear bought in the same orders fell by {{s6.r2.fell_by|usd}}. The refill was due on {{s4.r3.expected_on|date}} and came on {{s4.r3.received_on|date}}. Visits held level, so shoppers still came but fewer of them bought. The cut in social ads explains about {{s5.r6.loss_from_fewer_visits|usd}} at most. Once the tents were back, April sales rose to {{s1.r12.revenue|usd}}.",
         "actions": [
-          "Order the {{s8.r3.product|text}} now. It has {{s8.r3.days_of_stock|number}} days of stock and nothing on order, and the last delivery took {{s4.r3.actual_days|number}} days.",
-          "Get Northvale to confirm the two open deliveries, promised for {{s8.r1.delivery_promised|date}} and {{s8.r2.delivery_promised|date}}, and ask what went wrong in spring. A repeat would empty the shelves in peak season.",
-          "Place next spring's tent order at least a month earlier. Two of the tents ran out before the promised delivery date, so even an on-time delivery would have left a gap.",
-          "Do not raise ad spending to fix March. When a tent sells out, take back-in-stock sign-ups and point visitors to the tents you do have."
+          "Order the Cairn Three-Person Tent now. Nothing is on order, and stock lasts until about {{s7.r3.stock_lasts_until|date}} at April's pace.",
+          "Ask Northvale this week to confirm the {{s7.r1.delivery_promised|date}} and {{s7.r2.delivery_promised|date}} deliveries in writing. If they slip as before, the Two-Person and Solo sell out again.",
+          "Plan Northvale orders around {{s7.r1.lead_days_if_late_again|number}} days instead of {{s4.r3.normal_lead_days|number}}. At April's pace, that means reordering the Two-Person at about {{s7.r1.reorder_at_units|number}} units.",
+          "Place next spring's tent order at least {{s4.r4.days_sold_out|number}} days earlier than this year's {{s4.r4.placed_on|date}}. That is how long the Three-Person was sold out."
         ],
-        "caveat": "The lost sales are an estimate: last March, raised by the growth seen in January and April. Some April sales may be buyers who waited, which would make it too high. The data shows that the delivery was late, not why.",
+        "caveat": "The data shows the delivery was late, not why. Nobody recorded shoppers who left without a tent, so the loss is judged against last March. Some gear in tent orders may have been bought anyway. Stock dates assume April's pace, which may include shoppers who had been waiting.",
         "follow_ups": [
-          "Which other products are at risk of selling out before their next delivery?",
-          "Did customers who usually buy tents in March come back in April?",
-          "Why did visits from social ads fall, and is that spending worth it?"
+          "Which other products could sell out before their next delivery?",
+          "Which suppliers deliver late most often?",
+          "Did shoppers who bought tents last spring come back this year?"
         ]
       }
     }

@@ -15,7 +15,7 @@ events. The model was not told about them.
 
 | Question | Planted in the data | What the model answered |
 |---|---|---|
-| Why did sales fall in March? | A supplier delivered three tents 32 days late. Social ads were cut in the same month: a false lead | Found the late delivery, estimated $189,527 of lost sales, showed that the ads explain at most 7.2% of the fall |
+| Why did sales fall in March? | A supplier delivered three tents 32 days late. Social ads were cut in the same month: a false lead | Found the late delivery, showed that the three tents alone make up 83.6% of the fall and that the ads explain about $9,054 of $125,476 at most |
 | Which regular customers are we losing, and why? | A running shoe was dropped and its regular buyers left | Found 186 lost runners, 77.3% of the extra loss of regulars |
 | What do we need to reorder this week? | Four products nobody has reordered enough of, and one that looks just as low but has a delivery on its way | Named the four with quantities, left the fifth alone |
 | Do our discount codes pay off? | No code changes what people buy | Said mostly no, and proposed a test for the one it could not judge |
@@ -36,7 +36,8 @@ events. The model was not told about them.
 ## Modes
 
 - **Example mode** (default, no key): five recorded investigations. Each was produced blind by `claude-opus-5-6`: it got only the
-  app's prompt, the tools and the question. The recording holds the model's tool calls, not the results, so the queries really
+  app's prompt, the tools and the question. The March run was recorded a second time, after its first
+  recording drew deliveries still on their way as 42 days early and the prompt got a rule against that. The recording holds the model's tool calls, not the results, so the queries really
   run again on every visit. You can edit any of them.
 - **Live mode**: paste your own Anthropic API key (kept only in your browser's localStorage, sent only to api.anthropic.com) and
   ask anything about the example shop or about your own CSV file. The file stays in the browser; the model sees column names, a
