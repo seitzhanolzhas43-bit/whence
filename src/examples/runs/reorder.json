@@ -1,0 +1,210 @@
+{
+  "meta": {
+    "model": "claude-opus-5-6",
+    "recordedAt": "2026-12-22"
+  },
+  "question": "What do we need to reorder this week?",
+  "calls": [
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Which products run out before a new order could arrive?",
+        "sql": "WITH last_day AS (\n  SELECT MAX(day) AS d FROM stock_daily\n),\nsold AS (\n  SELECT oi.product_id, o.ordered_on AS day, SUM(oi.quantity) AS units\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  GROUP BY oi.product_id, o.ordered_on\n),\nrate AS (\n  SELECT s.product_id,\n         SUM(COALESCE(sold.units, 0)) AS units_28d,\n         SUM(s.units_on_hand > 0 OR COALESCE(sold.units, 0) > 0) AS days_on_sale\n  FROM stock_daily s\n  CROSS JOIN last_day l\n  LEFT JOIN sold ON sold.product_id = s.product_id AND sold.day = s.day\n  WHERE s.day > date(l.d, '-28 days')\n  GROUP BY s.product_id\n),\nincoming AS (\n  SELECT product_id, SUM(units) AS units, MIN(expected_on) AS due\n  FROM purchase_orders\n  WHERE received_on IS NULL\n  GROUP BY product_id\n)\nSELECT p.name AS product,\n       p.supplier,\n       l.d AS stock_date,\n       s.units_on_hand AS in_stock,\n       r.units_28d AS sold_last_28_days,\n       r.days_on_sale,\n       ROUND(1.0 * r.units_28d / NULLIF(r.days_on_sale, 0), 2) AS sold_per_day,\n       ROUND(s.units_on_hand * 1.0 * r.days_on_sale / NULLIF(r.units_28d, 0), 0) AS days_of_stock,\n       p.lead_time_days AS delivery_days,\n       ROUND(s.units_on_hand * 1.0 * r.days_on_sale / NULLIF(r.units_28d, 0) - p.lead_time_days, 0) AS spare_days,\n       COALESCE(i.units, 0) AS units_on_order,\n       i.due AS order_due\nFROM products p\nCROSS JOIN last_day l\nJOIN stock_daily s ON s.product_id = p.product_id AND s.day = l.d\nLEFT JOIN rate r ON r.product_id = p.product_id\nLEFT JOIN incoming i ON i.product_id = p.product_id\nWHERE p.discontinued_on IS NULL\nORDER BY spare_days\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "days_of_stock",
+            "delivery_days"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Are any supplier deliveries still open, and how late do suppliers usually run?",
+        "sql": "WITH perf AS (\n  SELECT p.supplier,\n         COUNT(*) AS deliveries_last_year,\n         ROUND(AVG(julianday(po.received_on) - julianday(po.expected_on)), 1) AS avg_days_late,\n         MAX(julianday(po.received_on) - julianday(po.expected_on)) AS worst_days_late,\n         ROUND(AVG(julianday(po.received_on) - julianday(po.placed_on)), 1) AS avg_days_to_arrive,\n         MAX(po.received_on) AS last_delivery\n  FROM purchase_orders po\n  JOIN products p ON p.product_id = po.product_id\n  WHERE po.received_on >= '2025-05-01'\n  GROUP BY p.supplier\n),\nopen_orders AS (\n  SELECT p.supplier,\n         COUNT(*) AS open_orders,\n         SUM(po.units) AS open_units,\n         MIN(po.expected_on) AS earliest_due,\n         SUM(po.expected_on < '2026-04-30') AS overdue_orders\n  FROM purchase_orders po\n  JOIN products p ON p.product_id = po.product_id\n  WHERE po.received_on IS NULL\n  GROUP BY p.supplier\n)\nSELECT s.supplier,\n       perf.deliveries_last_year,\n       perf.avg_days_late,\n       perf.worst_days_late,\n       perf.avg_days_to_arrive,\n       perf.last_delivery,\n       COALESCE(o.open_orders, 0) AS open_orders,\n       COALESCE(o.open_units, 0) AS open_units,\n       COALESCE(o.overdue_orders, 0) AS overdue_orders,\n       o.earliest_due\nFROM (SELECT DISTINCT supplier FROM products WHERE discontinued_on IS NULL) s\nLEFT JOIN perf ON perf.supplier = s.supplier\nLEFT JOIN open_orders o ON o.supplier = s.supplier\nORDER BY perf.avg_days_late DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "supplier",
+          "y": [
+            "avg_days_late"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 1,
+        "verdict": "clue",
+        "finding": "Several products run out before a new order could land, but most already have a delivery on the way. {{s1.r6.product|text}} and {{s1.r10.product|text}} have nothing on order, with about {{s1.r6.days_of_stock|number}} and {{s1.r10.days_of_stock|number}} days of stock. {{s1.r9.product|text}} and {{s1.r5.product|text}} have only {{s1.r9.units_on_order|number}} units each coming."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 2,
+        "verdict": "ruled_out",
+        "finding": "Overdue deliveries are not the problem: no open order is past its promised date. Suppliers of the short products deliver on schedule, {{s2.r2.supplier|text}} averaging {{s2.r2.avg_days_late|number}} days late. Only {{s2.r1.supplier|text}} has had a serious delay in the past year, {{s2.r1.worst_days_late|number}} days at worst."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Is the recent demand real, or one bulk order or a promotion?",
+        "sql": "WITH lines AS (\n  SELECT oi.product_id, o.order_id, o.ordered_on, o.discount_code, oi.quantity\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  WHERE o.ordered_on > date('2026-04-30', '-84 days')\n     OR o.ordered_on BETWEEN date('2025-04-30', '-27 days') AND '2025-04-30'\n),\ndemand AS (\n  SELECT product_id,\n         SUM(CASE WHEN ordered_on > date('2026-04-30', '-7 days') THEN quantity ELSE 0 END) AS last_7_days,\n         SUM(CASE WHEN ordered_on > date('2026-04-30', '-28 days') THEN quantity ELSE 0 END) AS last_28_days,\n         SUM(CASE WHEN ordered_on > date('2026-04-30', '-56 days') AND ordered_on <= date('2026-04-30', '-28 days') THEN quantity ELSE 0 END) AS previous_28_days,\n         SUM(CASE WHEN ordered_on <= '2025-04-30' THEN quantity ELSE 0 END) AS same_28_days_last_year,\n         MAX(CASE WHEN ordered_on > date('2026-04-30', '-28 days') THEN quantity ELSE 0 END) AS biggest_single_order,\n         SUM(CASE WHEN ordered_on > date('2026-04-30', '-28 days') AND discount_code IS NOT NULL THEN quantity ELSE 0 END) AS units_with_code\n  FROM lines\n  GROUP BY product_id\n),\nusual AS (\n  SELECT product_id,\n         ROUND(AVG(units), 0) AS usual_order_size,\n         MAX(placed_on) AS last_order_placed\n  FROM purchase_orders\n  WHERE placed_on >= '2025-05-01' AND received_on IS NOT NULL\n  GROUP BY product_id\n)\nSELECT p.name AS product,\n       d.last_28_days,\n       d.previous_28_days,\n       d.same_28_days_last_year,\n       d.last_7_days,\n       d.biggest_single_order,\n       ROUND(100.0 * d.units_with_code / d.last_28_days, 1) AS pct_with_code,\n       u.usual_order_size,\n       u.last_order_placed\nFROM products p\nJOIN demand d ON d.product_id = p.product_id\nLEFT JOIN usual u ON u.product_id = p.product_id\nWHERE p.discontinued_on IS NULL\nORDER BY d.last_28_days DESC\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "last_28_days",
+            "previous_28_days"
+          ],
+          "unit": "number",
+          "highlight": [
+            "Mosswell Sleeping Pad",
+            "Kindling Gas Stove",
+            "Clearwell Water Filter",
+            "Longstride Trekking Pack"
+          ]
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "How much do sales usually change from April into May and June?",
+        "sql": "WITH sold AS (\n  SELECT p.category, o.ordered_on AS day, oi.quantity AS units\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  JOIN products p ON p.product_id = oi.product_id\n  WHERE p.discontinued_on IS NULL\n    AND o.ordered_on BETWEEN '2025-04-03' AND '2025-06-25'\n)\nSELECT category,\n       SUM(CASE WHEN day <= '2025-04-30' THEN units ELSE 0 END) AS april_28_days,\n       SUM(CASE WHEN day BETWEEN '2025-05-01' AND '2025-05-28' THEN units ELSE 0 END) AS next_28_days,\n       SUM(CASE WHEN day >= '2025-05-29' THEN units ELSE 0 END) AS following_28_days,\n       ROUND(100.0 * SUM(CASE WHEN day > '2025-04-30' THEN units ELSE 0 END) / 2 / SUM(CASE WHEN day <= '2025-04-30' THEN units ELSE 0 END) - 100, 1) AS usual_rise_pct\nFROM sold\nGROUP BY category\nORDER BY usual_rise_pct DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "category",
+          "y": [
+            "usual_rise_pct"
+          ],
+          "unit": "percent",
+          "highlight": [
+            "Sleep",
+            "Camp kitchen",
+            "Packs"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 3,
+        "verdict": "ruled_out",
+        "finding": "The demand is not one bulk buyer: the largest single order for {{s3.r1.product|text}} was {{s3.r1.biggest_single_order|number}} units. It sold {{s3.r1.last_28_days|number}} in four weeks, against {{s3.r1.same_28_days_last_year|number}} in the same weeks last year. Discount codes were used on {{s3.r1.pct_with_code|percent}} of those units, so I check next whether the shortage remains without them."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 4,
+        "verdict": "clue",
+        "finding": "Demand should not ease soon. Last year, sales over the eight weeks after April ran {{s4.r1.usual_rise_pct|percent}} above April for {{s4.r1.category|text}} and {{s4.r2.usual_rise_pct|percent}} above for {{s4.r2.category|text}}. {{s4.r6.category|text}} stayed almost flat. I add these rises to the current pace when sizing orders."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Which products need an order this week, counting what is already coming?",
+        "sql": "WITH recent AS (\n  SELECT oi.product_id,\n         SUM(oi.quantity) / 28.0 AS per_day,\n         SUM(CASE WHEN o.discount_code IS NULL THEN oi.quantity ELSE 0 END) / 28.0 AS per_day_no_code,\n         SUM(oi.quantity * oi.unit_price) / SUM(oi.quantity) AS avg_price\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  WHERE o.ordered_on > date('2026-04-30', '-28 days')\n  GROUP BY oi.product_id\n),\nseason AS (\n  SELECT p.category,\n         SUM(CASE WHEN o.ordered_on > '2025-04-30' THEN oi.quantity ELSE 0 END) / 2.0\n           / SUM(CASE WHEN o.ordered_on <= '2025-04-30' THEN oi.quantity ELSE 0 END) AS factor\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  JOIN products p ON p.product_id = oi.product_id\n  WHERE p.discontinued_on IS NULL\n    AND o.ordered_on BETWEEN '2025-04-03' AND '2025-06-25'\n  GROUP BY p.category\n),\nincoming AS (\n  SELECT product_id, SUM(units) AS units, MIN(expected_on) AS due\n  FROM purchase_orders\n  WHERE received_on IS NULL\n  GROUP BY product_id\n),\nposition AS (\n  SELECT p.name, p.supplier, p.unit_cost, p.lead_time_days AS lead,\n         s.units_on_hand AS stock,\n         COALESCE(i.units, 0) AS on_order,\n         i.due,\n         r.per_day * f.factor AS pace,\n         r.per_day_no_code AS pace_no_code,\n         r.avg_price\n  FROM products p\n  JOIN stock_daily s ON s.product_id = p.product_id AND s.day = '2026-04-30'\n  JOIN recent r ON r.product_id = p.product_id\n  JOIN season f ON f.category = p.category\n  LEFT JOIN incoming i ON i.product_id = p.product_id\n  WHERE p.discontinued_on IS NULL\n),\nplan AS (\n  SELECT *,\n         (stock + on_order) / pace AS cover,\n         (stock + on_order) / pace - lead AS spare,\n         CAST((pace * 28 - MAX(0, stock + on_order - pace * lead) + 9.999) / 10 AS INTEGER) * 10 AS units\n  FROM position\n)\nSELECT name AS product,\n       supplier,\n       stock AS in_stock,\n       on_order,\n       ROUND(pace, 1) AS expected_per_day,\n       ROUND(cover, 0) AS days_covered,\n       ROUND((stock + on_order) / pace_no_code, 0) AS days_covered_without_codes,\n       lead AS delivery_days,\n       ROUND(spare, 0) AS spare_days,\n       date('2026-04-30', CAST(spare AS INTEGER) || ' days') AS order_by,\n       CASE WHEN spare <= 7 THEN 'Order this week' ELSE 'Can wait' END AS decision,\n       CASE WHEN spare <= 7 THEN units END AS units_to_order,\n       CASE WHEN spare <= 7 THEN ROUND(units * unit_cost, 0) END AS order_cost,\n       SUM(CASE WHEN spare <= 7 THEN ROUND(units * unit_cost, 0) END) OVER () AS total_cost,\n       SUM(spare <= 7) OVER () AS products_to_order,\n       COUNT(*) OVER () AS products_checked\nFROM plan\nORDER BY spare\nLIMIT 14",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "days_covered",
+            "delivery_days"
+          ],
+          "unit": "number",
+          "highlight": [
+            "Mosswell Sleeping Pad",
+            "Clearwell Water Filter",
+            "Kindling Gas Stove",
+            "Longstride Trekking Pack"
+          ]
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "What will the empty shelves cost before new stock lands?",
+        "sql": "WITH recent AS (\n  SELECT oi.product_id,\n         SUM(oi.quantity) / 28.0 AS per_day,\n         SUM(CASE WHEN o.discount_code IS NULL THEN oi.quantity ELSE 0 END) / 28.0 AS per_day_no_code,\n         SUM(oi.quantity * oi.unit_price) / SUM(oi.quantity) AS avg_price\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  WHERE o.ordered_on > date('2026-04-30', '-28 days')\n  GROUP BY oi.product_id\n),\nseason AS (\n  SELECT p.category,\n         SUM(CASE WHEN o.ordered_on > '2025-04-30' THEN oi.quantity ELSE 0 END) / 2.0\n           / SUM(CASE WHEN o.ordered_on <= '2025-04-30' THEN oi.quantity ELSE 0 END) AS factor\n  FROM order_items oi\n  JOIN orders o ON o.order_id = oi.order_id\n  JOIN products p ON p.product_id = oi.product_id\n  WHERE p.discontinued_on IS NULL\n    AND o.ordered_on BETWEEN '2025-04-03' AND '2025-06-25'\n  GROUP BY p.category\n),\nincoming AS (\n  SELECT product_id, SUM(units) AS units, MIN(expected_on) AS due\n  FROM purchase_orders\n  WHERE received_on IS NULL\n  GROUP BY product_id\n),\nposition AS (\n  SELECT p.name, p.supplier, p.unit_cost, p.lead_time_days AS lead,\n         s.units_on_hand AS stock,\n         COALESCE(i.units, 0) AS on_order,\n         i.due,\n         r.per_day * f.factor AS pace,\n         r.per_day_no_code AS pace_no_code,\n         r.avg_price\n  FROM products p\n  JOIN stock_daily s ON s.product_id = p.product_id AND s.day = '2026-04-30'\n  JOIN recent r ON r.product_id = p.product_id\n  JOIN season f ON f.category = p.category\n  LEFT JOIN incoming i ON i.product_id = p.product_id\n  WHERE p.discontinued_on IS NULL\n),\ngap AS (\n  SELECT *,\n         stock / pace AS stock_days,\n         CASE WHEN (stock + on_order) / pace - lead <= 7\n              THEN MAX(0, pace * lead - stock - on_order)\n              ELSE MAX(0, pace * (julianday(due) - julianday('2026-04-30')) - stock) END AS lost_units,\n         (stock + on_order) / pace - lead <= 7 AS needs_order\n  FROM position\n)\nSELECT name AS product,\n       CASE WHEN needs_order THEN 'New order needed' ELSE 'Delivery already coming' END AS status,\n       date('2026-04-30', CAST(stock_days AS INTEGER) || ' days') AS shelf_empty_on,\n       due AS next_delivery,\n       on_order AS units_coming,\n       date('2026-04-30', lead || ' days') AS new_order_arrives,\n       ROUND(lost_units, 0) AS sales_missed_units,\n       ROUND(lost_units * avg_price, 0) AS revenue_at_risk,\n       ROUND(lost_units * (avg_price - unit_cost), 0) AS profit_at_risk,\n       ROUND(SUM(lost_units * avg_price) OVER (), 0) AS total_revenue_at_risk,\n       ROUND(100.0 * lost_units * avg_price / SUM(lost_units * avg_price) OVER (), 1) AS share_of_risk_pct,\n       ROUND(SUM(CASE WHEN needs_order THEN lost_units * avg_price ELSE 0 END) OVER (), 0) AS risk_new_orders,\n       ROUND(avg_price, 2) AS avg_price_paid\nFROM gap\nWHERE lost_units >= 1\nORDER BY revenue_at_risk DESC\nLIMIT 12",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "revenue_at_risk"
+          ],
+          "unit": "usd",
+          "highlight": [
+            "Mosswell Sleeping Pad",
+            "Clearwell Water Filter",
+            "Kindling Gas Stove",
+            "Longstride Trekking Pack"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 6,
+        "verdict": "clue",
+        "finding": "Ordering today no longer prevents gaps. I estimate {{s6.r1.risk_new_orders|usd}} of sales at risk on the four products before normal deliveries land. {{s6.r1.product|text}} is {{s6.r1.share_of_risk_pct|percent}} of all sales at risk: it runs out around {{s6.r1.shelf_empty_on|date}}, and a new order arrives around {{s6.r1.new_order_arrives|date}}."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 5,
+        "verdict": "cause",
+        "finding": "Of {{s5.r1.products_checked|number}} products, {{s5.r1.products_to_order|number}} run short even counting what is on the way. Discounts are not the reason: at the pace of sales without a code, {{s5.r1.product|text}} still lasts only {{s5.r1.days_covered_without_codes|number}} days, against {{s5.r1.delivery_days|number}} for delivery. Next in line is {{s5.r5.product|text}}."
+      }
+    },
+    {
+      "name": "answer",
+      "input": {
+        "answerable": true,
+        "headline": "Reorder four products now, {{s5.r1.product|text}} first. The orders cost about {{s5.r1.total_cost|usd}}, and all four are already late.",
+        "key_figures": [
+          {
+            "value": "{{s5.r1.total_cost|usd}}",
+            "label": "Estimated cost of the four orders"
+          },
+          {
+            "value": "{{s6.r1.risk_new_orders|usd}}",
+            "label": "Estimated sales at risk before they arrive"
+          },
+          {
+            "value": "{{s6.r1.shelf_empty_on|date}}",
+            "label": "Sleeping pad expected to run out"
+          }
+        ],
+        "explanation": "{{s5.r1.product|text}} and {{s5.r3.product|text}} have nothing on order. {{s5.r4.product|text}} and {{s5.r2.product|text}} have only {{s5.r4.on_order|number}} units each coming. All four run out before a normal delivery could land, even at the slower pace of sales without discount codes. Other low items, such as {{s1.r1.product|text}} with {{s1.r1.in_stock|number}} left, look urgent but already have enough on the way.",
+        "actions": [
+          "Order today: {{s5.r1.units_to_order|number}} {{s5.r1.product|text}} ({{s5.r1.order_cost|usd}}) from {{s5.r1.supplier|text}}. Ask for a faster part-shipment: up to {{s6.r1.profit_at_risk|usd}} of profit is at risk while you wait.",
+          "Order today: {{s5.r2.units_to_order|number}} {{s5.r2.product|text}} ({{s5.r2.order_cost|usd}}) from {{s5.r2.supplier|text}}.",
+          "Order today from {{s5.r4.supplier|text}}: {{s5.r4.units_to_order|number}} {{s5.r4.product|text}} ({{s5.r4.order_cost|usd}}) and {{s5.r3.units_to_order|number}} {{s5.r3.product|text}} ({{s5.r3.order_cost|usd}}).",
+          "Stop discounting these four until stock lands. Next week, order {{s5.r5.product|text}} by {{s5.r5.order_by|date}} and {{s5.r6.product|text}} by {{s5.r6.order_by|date}}."
+        ],
+        "caveat": "Quantities are my estimate: about four weeks of sales after delivery, at the last four weeks' pace plus last year's seasonal change. Sales at risk assume shoppers do not switch to another product. Supplier minimums, rush costs and your cash limits are not in the data.",
+        "follow_ups": [
+          "Which products ran out most often in the past year, and what did it cost?",
+          "Which products are we overstocked on?",
+          "How much of April's sales came from discount codes?"
+        ]
+      }
+    }
+  ],
+  "rejected": 2
+}

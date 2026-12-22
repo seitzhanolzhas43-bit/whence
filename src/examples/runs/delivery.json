@@ -1,0 +1,146 @@
+{
+  "meta": {
+    "model": "claude-opus-5-6",
+    "recordedAt": "2026-12-22"
+  },
+  "question": "Are customers happy with our delivery?",
+  "calls": [
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Do we record anything about customer deliveries or how customers felt?",
+        "sql": "WITH fields AS (\n  SELECT m.name AS tbl, LOWER(p.name) AS col\n  FROM sqlite_master m\n  JOIN pragma_table_info(m.name) p\n  WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'\n)\nSELECT 'All fields kept' AS kind_of_record, COUNT(*) AS fields_found FROM fields\nUNION ALL\nSELECT 'Date shipped or delivered to customer', COALESCE(SUM(tbl IN ('orders','order_items','customers')\n  AND (col LIKE '%ship%' OR col LIKE '%deliver%' OR col LIKE '%dispatch%' OR col LIKE '%arriv%' OR col LIKE '%carrier%' OR col LIKE '%track%')), 0) FROM fields\nUNION ALL\nSELECT 'Rating, review or survey answer', COALESCE(SUM(col LIKE '%rating%' OR col LIKE '%review%' OR col LIKE '%score%' OR col LIKE '%survey%' OR col LIKE '%feedback%'), 0) FROM fields\nUNION ALL\nSELECT 'Complaint or support message', COALESCE(SUM(col LIKE '%complain%' OR col LIKE '%ticket%' OR col LIKE '%support%' OR col LIKE '%message%' OR col LIKE '%reason%'), 0) FROM fields\nUNION ALL\nSELECT 'Return, refund or cancellation', COALESCE(SUM(col LIKE '%return%' OR col LIKE '%refund%' OR col LIKE '%cancel%' OR col LIKE '%status%'), 0) FROM fields\nUNION ALL\nSELECT 'Date received from supplier', COALESCE(SUM(tbl = 'purchase_orders' AND col = 'received_on'), 0) FROM fields",
+        "chart": {
+          "kind": "table",
+          "x": "kind_of_record",
+          "y": [
+            "fields_found"
+          ],
+          "unit": "number",
+          "highlight": [
+            "Date shipped or delivered to customer",
+            "Rating, review or survey answer",
+            "Complaint or support message",
+            "Return, refund or cancellation"
+          ]
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Do the orders carry hidden signs of refunds, replacements or apology codes?",
+        "sql": "SELECT\n  COALESCE(o.discount_code, 'No code') AS code_used,\n  COUNT(DISTINCT o.order_id) AS orders,\n  SUM(i.quantity <= 0) AS lines_sent_back,\n  SUM(i.unit_price <= 0) AS free_lines,\n  MIN(o.ordered_on) AS first_used,\n  MAX(o.ordered_on) AS last_used,\n  SUM(COUNT(DISTINCT o.order_id)) OVER () AS all_orders,\n  SUM(SUM(i.quantity <= 0)) OVER () AS all_lines_sent_back,\n  SUM(SUM(i.unit_price <= 0)) OVER () AS all_free_lines\nFROM orders o\nJOIN order_items i ON i.order_id = o.order_id\nGROUP BY code_used\nORDER BY orders DESC\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "code_used",
+          "y": [
+            "orders"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Do our suppliers deliver to us on time?",
+        "sql": "SELECT\n  p.supplier,\n  COUNT(*) AS deliveries_due,\n  SUM(COALESCE(po.received_on, '2026-04-30') > po.expected_on) AS late_deliveries,\n  ROUND(100.0 * SUM(COALESCE(po.received_on, '2026-04-30') > po.expected_on) / COUNT(*), 1) AS late_share,\n  ROUND(AVG(MAX(0, julianday(COALESCE(po.received_on, '2026-04-30')) - julianday(po.expected_on))), 1) AS avg_days_late,\n  CAST(MAX(julianday(COALESCE(po.received_on, '2026-04-30')) - julianday(po.expected_on)) AS INTEGER) AS worst_days_late,\n  SUM(po.received_on IS NULL) AS overdue_and_open,\n  SUM(COUNT(*)) OVER () AS all_due,\n  SUM(SUM(COALESCE(po.received_on, '2026-04-30') > po.expected_on)) OVER () AS all_late\nFROM purchase_orders po\nJOIN products p ON p.product_id = po.product_id\nWHERE po.expected_on < '2026-04-30'\nGROUP BY p.supplier\nORDER BY late_share DESC, deliveries_due DESC\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "supplier",
+          "y": [
+            "late_share"
+          ],
+          "unit": "percent",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 1,
+        "verdict": "clue",
+        "finding": "Of {{s1.r1.fields_found|number}} kinds of detail the shop keeps, {{s1.r2.fields_found|number}} show when a parcel was shipped or reached a customer. The same goes for ratings, complaints and refunds. The only arrival date on file is for stock coming in from suppliers."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 2,
+        "verdict": "ruled_out",
+        "finding": "I checked if unhappy customers show up indirectly. Across {{s2.r1.all_orders|number}} orders there are {{s2.r1.all_lines_sent_back|number}} items booked as sent back and {{s2.r1.all_free_lines|number}} sent free as a replacement. No discount code looks like an apology. That means these things are not recorded here, not that they never happened."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 3,
+        "verdict": "clue",
+        "finding": "Suppliers were late on {{s3.r1.all_late|number}} of {{s3.r1.all_due|number}} deliveries to the shop, mostly by a day or two. The exception is Northvale Textiles, whose worst delivery came {{s3.r3.worst_days_late|number}} days late. This is about stock reaching you, not parcels reaching customers."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Which supplier deliveries came more than a week late, and did we run out?",
+        "sql": "SELECT\n  p.name AS product,\n  p.supplier,\n  po.expected_on AS promised_on,\n  po.received_on AS arrived_on,\n  CAST(julianday(po.received_on) - julianday(po.expected_on) AS INTEGER) AS days_late,\n  (SELECT COUNT(*)\n   FROM stock_daily s\n   WHERE s.product_id = po.product_id\n     AND s.day >= po.expected_on\n     AND s.day < po.received_on\n     AND s.units_on_hand = 0) AS days_sold_out,\n  COUNT(*) OVER () AS very_late_deliveries\nFROM purchase_orders po\nJOIN products p ON p.product_id = po.product_id\nWHERE julianday(COALESCE(po.received_on, '2026-04-30')) - julianday(po.expected_on) > 7\nORDER BY days_late DESC, product\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "days_late",
+            "days_sold_out"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 4,
+        "verdict": "clue",
+        "finding": "Only {{s4.r1.very_late_deliveries|number}} supplier deliveries came more than a week late, all of them Northvale tents. They were promised for {{s4.r1.promised_on|date}}, arrived on {{s4.r1.arrived_on|date}}, and the tents were sold out for all {{s4.r1.days_sold_out|number}} days in between. Some shoppers could not buy, but that says nothing about how parcels were delivered."
+      }
+    },
+    {
+      "name": "answer",
+      "input": {
+        "answerable": false,
+        "headline": "We can't tell: the shop's data does not record when parcels reach customers or what customers think of delivery.",
+        "key_figures": [
+          {
+            "value": "{{s1.r2.fields_found|number}}",
+            "label": "details kept on when a parcel shipped or arrived"
+          },
+          {
+            "value": "{{s1.r3.fields_found|number}}",
+            "label": "details kept on ratings, reviews or surveys"
+          },
+          {
+            "value": "{{s2.r1.all_orders|number}}",
+            "label": "orders with no delivery outcome on file"
+          }
+        ],
+        "explanation": "For all {{s2.r1.all_orders|number}} orders we know what was bought, when and at what price, but nothing after checkout: no shipping or arrival date, rating, complaint or refund. The only delivery dates on file are for stock coming from suppliers. Those show one clear problem: three Northvale tents arrived {{s4.r1.days_late|number}} days late and were sold out the whole time. That is a stock problem, not a measure of customer happiness. I also did not use repeat orders as a stand-in, because people come back or stay away for many reasons, such as price, season and range.",
+        "actions": [
+          "Start saving four dates for every order: shipped, promised to the customer, delivered, and any refund or return. Your parcel carrier can usually supply the first and third.",
+          "Email a two-question survey a few days after each delivery: \"How was the delivery, from one to five?\" and \"What went wrong, if anything?\" Save the answers with the order number.",
+          "For a first answer this week, read recent support emails and public reviews. Count how many mention late, lost or damaged parcels.",
+          "Separately, ask Northvale Textiles why the tents due {{s4.r1.promised_on|date}} came on {{s4.r1.arrived_on|date}}, and agree on early warning of delays."
+        ],
+        "caveat": "Missing records do not mean customers are happy or unhappy. Refunds, complaints and tracking may exist in other systems, such as your carrier account or support inbox, which I cannot see here.",
+        "follow_ups": [
+          "How much did the late Northvale tents cost us in lost sales?",
+          "How many first-time customers come back to buy again, and is that changing?",
+          "Which products run out of stock most often?"
+        ]
+      }
+    }
+  ],
+  "rejected": 0
+}

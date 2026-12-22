@@ -1,0 +1,275 @@
+{
+  "meta": {
+    "model": "claude-opus-5-6",
+    "recordedAt": "2026-12-22"
+  },
+  "question": "Which regular customers are we losing, and why?",
+  "calls": [
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Are we losing more regular customers than we used to?",
+        "sql": "WITH checkpoints(start_day) AS (\n  VALUES ('2025-01-30'),('2025-03-01'),('2025-04-01'),('2025-05-01'),('2025-06-01'),('2025-07-01'),('2025-08-01'),\n         ('2025-09-01'),('2025-10-01'),('2025-11-01'),('2025-12-01'),('2026-01-01'),('2026-01-30')\n), regulars AS (\n  SELECT c.start_day, o.customer_id\n  FROM checkpoints c\n  JOIN orders o ON o.ordered_on < c.start_day\n    AND o.ordered_on >= date(c.start_day, '-270 days')\n  GROUP BY c.start_day, o.customer_id\n  HAVING COUNT(*) >= 3\n), checked AS (\n  SELECT r.start_day, r.customer_id,\n    EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = r.customer_id\n      AND o.ordered_on >= r.start_day AND o.ordered_on < date(r.start_day, '+90 days')) AS came_back\n  FROM regulars r\n)\nSELECT start_day,\n  COUNT(*) AS regular_customers,\n  SUM(1 - came_back) AS went_quiet,\n  ROUND(100.0 * SUM(1 - came_back) / COUNT(*), 1) AS quiet_pct\nFROM checked\nGROUP BY start_day\nORDER BY start_day",
+        "chart": {
+          "kind": "line",
+          "x": "start_day",
+          "y": [
+            "quiet_pct"
+          ],
+          "unit": "percent",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 1,
+        "verdict": "clue",
+        "finding": "Yes. In every check up to October 2025, a steady {{s1.r9.quiet_pct|percent}} to {{s1.r6.quiet_pct|percent}} of regulars placed no order in the next three months. Then it climbed: {{s1.r13.quiet_pct|percent}} of the regulars we had on {{s1.r13.start_day|date}} 2026 went quiet, against {{s1.r1.quiet_pct|percent}} on the same date a year earlier."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Which kinds of regular customers are going quiet more than a year ago?",
+        "sql": "WITH checkpoints(period, start_day) AS (\n  VALUES ('before', '2025-01-30'), ('now', '2026-01-30')\n), regulars AS (\n  SELECT c.period, c.start_day, o.customer_id,\n    CASE WHEN COUNT(*) >= 5 THEN '5+' ELSE '3 to 4' END AS order_band,\n    CASE WHEN COUNT(o.discount_code) = 0 THEN 'never' WHEN COUNT(o.discount_code) * 2 >= COUNT(*) THEN 'half or more orders' ELSE 'sometimes' END AS code_use\n  FROM checkpoints c\n  JOIN orders o ON o.ordered_on < c.start_day\n    AND o.ordered_on >= date(c.start_day, '-270 days')\n  GROUP BY c.period, c.start_day, o.customer_id\n  HAVING COUNT(*) >= 3\n), checked AS MATERIALIZED (\n  SELECT r.*, NOT EXISTS (SELECT 1 FROM orders o WHERE +o.customer_id = r.customer_id\n      AND o.ordered_on >= r.start_day AND o.ordered_on < date(r.start_day, '+90 days')) AS quiet\n  FROM regulars r\n), tagged AS (\n  SELECT period, quiet, 'State: ' || cu.state AS customer_group FROM checked JOIN customers cu USING (customer_id)\n  UNION ALL\n  SELECT period, quiet, 'First came via: ' || cu.acquired_via FROM checked JOIN customers cu USING (customer_id)\n  UNION ALL\n  SELECT period, quiet, 'Orders in 9 months: ' || order_band FROM checked\n  UNION ALL\n  SELECT period, quiet, 'Used a code: ' || code_use FROM checked\n  UNION ALL\n  SELECT k.period, k.quiet, 'Bought: ' || p.category\n  FROM checked k\n  JOIN orders o ON o.customer_id = k.customer_id AND o.ordered_on < k.start_day AND o.ordered_on >= date(k.start_day, '-270 days')\n  JOIN order_items i USING (order_id)\n  JOIN products p USING (product_id)\n  GROUP BY k.period, k.customer_id, p.category\n)\nSELECT customer_group,\n  SUM(period = 'now') AS regulars_now,\n  SUM(period = 'now' AND quiet) AS quiet_now,\n  ROUND(100.0 * SUM(period = 'before' AND quiet) / SUM(period = 'before'), 1) AS quiet_pct_before,\n  ROUND(100.0 * SUM(period = 'now' AND quiet) / SUM(period = 'now'), 1) AS quiet_pct_now,\n  ROUND(100.0 * SUM(period = 'now' AND quiet) / SUM(period = 'now') - 100.0 * SUM(period = 'before' AND quiet) / SUM(period = 'before'), 1) AS points_up\nFROM tagged\nGROUP BY customer_group\nHAVING regulars_now >= 40\nORDER BY points_up DESC\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "customer_group",
+          "y": [
+            "quiet_pct_before",
+            "quiet_pct_now"
+          ],
+          "unit": "percent",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 2,
+        "verdict": "clue",
+        "finding": "Location is not the story: every state got worse. Two groups stand out: regulars who first found us through organic search ({{s2.r2.quiet_pct_before|percent}} quiet a year ago, {{s2.r2.quiet_pct_now|percent}} now) and those who use discount codes on at least half of their orders ({{s2.r1.quiet_pct_before|percent}}, now {{s2.r1.quiet_pct_now|percent}}). Buyers of tents, sleep gear and packs barely changed."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Which mix of search, codes and products do the lost regulars share?",
+        "sql": "WITH checkpoints(period, start_day) AS (\n  VALUES ('before', '2025-01-30'), ('now', '2026-01-30')\n), history AS (\n  SELECT c.period, c.start_day, o.customer_id, o.order_id, o.discount_code,\n    MAX(p.category IN ('Tents', 'Sleep', 'Packs')) AS has_big_gear\n  FROM checkpoints c\n  JOIN orders o ON o.ordered_on < c.start_day AND o.ordered_on >= date(c.start_day, '-270 days')\n  JOIN order_items i USING (order_id)\n  JOIN products p USING (product_id)\n  GROUP BY c.period, o.order_id\n), regulars AS (\n  SELECT period, start_day, customer_id,\n    MAX(has_big_gear) AS big_gear,\n    COALESCE(GROUP_CONCAT(DISTINCT discount_code), 'no code') AS codes\n  FROM (SELECT * FROM history ORDER BY discount_code)\n  GROUP BY period, start_day, customer_id\n  HAVING COUNT(*) >= 3\n), checked AS MATERIALIZED (\n  SELECT r.*, cu.acquired_via, NOT EXISTS (SELECT 1 FROM orders o WHERE +o.customer_id = r.customer_id\n      AND o.ordered_on >= r.start_day AND o.ordered_on < date(r.start_day, '+90 days')) AS quiet\n  FROM regulars r JOIN customers cu USING (customer_id)\n)\nSELECT CASE WHEN acquired_via = 'Organic search' THEN 'Search' ELSE 'Other' END\n    || ' / ' || codes\n    || CASE WHEN big_gear THEN ' / bought big gear' ELSE ' / no big gear' END AS customer_group,\n  SUM(period = 'before') AS regulars_before,\n  SUM(period = 'now') AS regulars_now,\n  SUM(period = 'now' AND quiet) AS quiet_now,\n  ROUND(100.0 * SUM(period = 'before' AND quiet) / SUM(period = 'before'), 1) AS quiet_pct_before,\n  ROUND(100.0 * SUM(period = 'now' AND quiet) / SUM(period = 'now'), 1) AS quiet_pct_now\nFROM checked\nGROUP BY customer_group\nHAVING regulars_now + regulars_before >= 10\nORDER BY quiet_now DESC\nLIMIT 30",
+        "chart": {
+          "kind": "bar",
+          "x": "customer_group",
+          "y": [
+            "quiet_pct_before",
+            "quiet_pct_now"
+          ],
+          "unit": "percent",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 3,
+        "verdict": "clue",
+        "finding": "The loss sits in one narrow group: people who first found us through search, buy with the bundle code BUNDLE10 and never buy tents, sleep gear or packs. {{s3.r1.quiet_now|number}} of {{s3.r1.regulars_now|number}} went quiet, or {{s3.r1.quiet_pct_now|percent}}, against {{s3.r1.quiet_pct_before|percent}} a year earlier. Other large groups are close to normal."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "What did this group buy, and what happened to the bundle code and those products?",
+        "sql": "WITH big_gear_buyers AS MATERIALIZED (\n  SELECT DISTINCT o.customer_id\n  FROM orders o JOIN order_items i USING (order_id) JOIN products p USING (product_id)\n  WHERE p.category IN ('Tents', 'Sleep', 'Packs')\n    AND o.ordered_on >= '2025-01-01' AND o.ordered_on < '2025-10-01'\n), lost_group AS MATERIALIZED (\n  SELECT o.customer_id\n  FROM orders o JOIN customers c USING (customer_id)\n  WHERE c.acquired_via = 'Organic search'\n    AND o.ordered_on >= '2025-01-01' AND o.ordered_on < '2025-10-01'\n    AND o.customer_id NOT IN (SELECT customer_id FROM big_gear_buyers)\n  GROUP BY o.customer_id\n  HAVING COUNT(*) >= 3 AND SUM(COALESCE(o.discount_code, '') = 'BUNDLE10') > 0\n), sales AS MATERIALIZED (\n  SELECT o.order_id, o.ordered_on, o.discount_code, i.product_id, i.quantity, i.unit_price,\n    o.customer_id IN (SELECT customer_id FROM lost_group) AS in_group\n  FROM orders o JOIN order_items i USING (order_id)\n  WHERE o.ordered_on >= '2025-01-01'\n)\nSELECT p.name AS product, p.category, p.supplier, p.list_price, p.discontinued_on,\n  COUNT(DISTINCT CASE WHEN in_group AND ordered_on < '2025-10-01' THEN order_id END) AS group_orders_before,\n  COUNT(DISTINCT CASE WHEN in_group AND ordered_on >= '2025-10-01' THEN order_id END) AS group_orders_since,\n  COUNT(DISTINCT CASE WHEN discount_code = 'BUNDLE10' AND ordered_on < '2025-10-01' THEN order_id END) AS bundle_orders_before,\n  COUNT(DISTINCT CASE WHEN discount_code = 'BUNDLE10' AND ordered_on >= '2025-10-01' THEN order_id END) AS bundle_orders_since,\n  MAX(CASE WHEN discount_code = 'BUNDLE10' THEN ordered_on END) AS last_bundle_order,\n  (SELECT COUNT(*) FROM stock_daily s WHERE s.product_id = p.product_id AND s.day >= '2025-10-01' AND s.units_on_hand = 0) AS days_empty_since\nFROM sales JOIN products p USING (product_id)\nGROUP BY p.product_id\nHAVING group_orders_before > 0\nORDER BY group_orders_before DESC\nLIMIT 25",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "group_orders_before",
+            "group_orders_since"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 4,
+        "verdict": "clue",
+        "finding": "They look like trail runners. Nearly all their orders were energy gels, socks and one shoe, the {{s4.r3.product|text}}. That shoe was dropped on {{s4.r3.discontinued_on|date}} 2025 and has been out of stock for {{s4.r3.days_empty_since|number}} days. The bundle code still works and gels and socks never ran out, so neither the code nor those products disappeared."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Is it the shoe, the bundle code or the search visitors? Compare regulars side by side",
+        "sql": "WITH history AS MATERIALIZED (\n  SELECT o.customer_id, o.order_id, o.discount_code,\n    MAX(p.name = 'Driftpace Trail Runner') AS has_shoe,\n    MAX(p.category IN ('Tents', 'Sleep', 'Packs')) AS has_big_gear,\n    MAX(p.name IN ('Oat & Honey Energy Gels', 'Merino Trail Socks')) AS has_gels_socks\n  FROM orders o JOIN order_items i USING (order_id) JOIN products p USING (product_id)\n  WHERE o.ordered_on >= '2025-02-01' AND o.ordered_on < '2025-11-01'\n  GROUP BY o.order_id\n), regulars AS (\n  SELECT h.customer_id, c.acquired_via = 'Organic search' AS via_search,\n    SUM(has_shoe) AS shoe_orders, SUM(has_gels_socks) AS gel_sock_orders, MAX(has_big_gear) AS big_gear,\n    SUM(COALESCE(discount_code, '') = 'BUNDLE10') AS bundle_orders\n  FROM history h JOIN customers c USING (customer_id)\n  GROUP BY h.customer_id\n  HAVING COUNT(*) >= 3\n), recent AS MATERIALIZED (\n  SELECT customer_id, MAX(ordered_on) AS last_order\n  FROM orders\n  GROUP BY customer_id\n), checked AS MATERIALIZED (\n  SELECT r.*, last_order < '2026-01-31' AS lost\n  FROM regulars r JOIN recent USING (customer_id)\n), tagged AS (\n  SELECT '1. Bought the shoe twice or more' AS customer_group, lost FROM checked WHERE shoe_orders >= 2\n  UNION ALL SELECT '2. Bought the shoe once', lost FROM checked WHERE shoe_orders = 1\n  UNION ALL SELECT '3. Never the shoe, gels or socks 3+ times', lost FROM checked WHERE shoe_orders = 0 AND gel_sock_orders >= 3\n  UNION ALL SELECT '4. Never the shoe, used bundle code', lost FROM checked WHERE shoe_orders = 0 AND bundle_orders > 0\n  UNION ALL SELECT '5. Never the shoe, came via search', lost FROM checked WHERE shoe_orders = 0 AND via_search\n  UNION ALL SELECT '6. Shoe 2+ times, came via search', lost FROM checked WHERE shoe_orders >= 2 AND via_search\n  UNION ALL SELECT '7. Shoe 2+ times, not via search', lost FROM checked WHERE shoe_orders >= 2 AND NOT via_search\n  UNION ALL SELECT '8. Shoe 2+ times, also big gear', lost FROM checked WHERE shoe_orders >= 2 AND big_gear\n  UNION ALL SELECT '9. All regulars who never bought it', lost FROM checked WHERE shoe_orders = 0\n)\nSELECT customer_group, COUNT(*) AS regulars, SUM(lost) AS lost,\n  ROUND(100.0 * SUM(lost) / COUNT(*), 1) AS lost_pct\nFROM tagged\nGROUP BY customer_group\nORDER BY customer_group",
+        "chart": {
+          "kind": "bar",
+          "x": "customer_group",
+          "y": [
+            "lost_pct"
+          ],
+          "unit": "percent",
+          "highlight": [
+            "1. Bought the shoe twice or more"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 5,
+        "verdict": "clue",
+        "finding": "The bundle code and search are not the cause. Regulars who used the code but never bought the shoe were lost at {{s5.r4.lost_pct|percent}}, and search customers without the shoe at {{s5.r5.lost_pct|percent}}, close to the {{s5.r9.lost_pct|percent}} for everyone who never bought it. Those who bought the shoe repeatedly: {{s5.r1.lost_pct|percent}}. The few who also buy big gear stayed."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Did the runners leave when the shoe ran out, while other regulars kept ordering?",
+        "sql": "WITH history AS MATERIALIZED (\n  SELECT o.customer_id, o.order_id,\n    MAX(p.name = 'Driftpace Trail Runner') AS has_shoe,\n    MAX(p.category IN ('Tents', 'Sleep', 'Packs')) AS has_big_gear\n  FROM orders o JOIN order_items i USING (order_id) JOIN products p USING (product_id)\n  WHERE o.ordered_on >= '2025-02-01' AND o.ordered_on < '2025-11-01'\n  GROUP BY o.order_id\n), regulars AS MATERIALIZED (\n  SELECT customer_id, SUM(has_shoe) >= 2 AND MAX(has_big_gear) = 0 AS runner\n  FROM history\n  GROUP BY customer_id\n  HAVING COUNT(*) >= 3\n), sizes AS MATERIALIZED (\n  SELECT SUM(runner) AS runners, SUM(1 - runner) AS others FROM regulars\n), monthly AS MATERIALIZED (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n    COUNT(DISTINCT CASE WHEN r.runner THEN o.customer_id END) AS runners_ordering,\n    COUNT(DISTINCT CASE WHEN NOT r.runner THEN o.customer_id END) AS others_ordering,\n    ROUND(SUM(CASE WHEN r.runner THEN i.quantity * i.unit_price ELSE 0 END)) AS runner_revenue,\n    ROUND(SUM(CASE WHEN r.runner AND p.name <> 'Driftpace Trail Runner' THEN i.quantity * i.unit_price ELSE 0 END)) AS runner_revenue_without_shoe\n  FROM orders o JOIN regulars r USING (customer_id) JOIN order_items i USING (order_id) JOIN products p USING (product_id)\n  WHERE o.ordered_on >= '2025-05-01'\n  GROUP BY month\n), stock AS MATERIALIZED (\n  SELECT substr(day, 1, 7) AS month, SUM(units_on_hand = 0) AS shoe_days_empty,\n    MIN(CASE WHEN units_on_hand = 0 THEN day END) AS first_empty_day\n  FROM stock_daily\n  WHERE product_id = (SELECT product_id FROM products WHERE name = 'Driftpace Trail Runner') AND day >= '2025-05-01'\n  GROUP BY month\n)\nSELECT m.month, s.runners,\n  m.runners_ordering,\n  ROUND(100.0 * m.runners_ordering / s.runners, 1) AS runners_ordering_pct,\n  ROUND(100.0 * m.others_ordering / s.others, 1) AS other_regulars_ordering_pct,\n  k.shoe_days_empty, k.first_empty_day, m.runner_revenue, m.runner_revenue_without_shoe\nFROM monthly m CROSS JOIN sizes s LEFT JOIN stock k ON k.month = m.month\nORDER BY m.month",
+        "chart": {
+          "kind": "line",
+          "x": "month",
+          "y": [
+            "runners_ordering_pct",
+            "other_regulars_ordering_pct"
+          ],
+          "unit": "percent",
+          "highlight": [
+            "2025-11"
+          ]
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "How much of the extra loss do the runners explain, and is anyone else leaving?",
+        "sql": "WITH checkpoints(period, start_day) AS (\n  VALUES ('before', '2025-01-30'), ('now', '2026-01-30')\n), history AS MATERIALIZED (\n  SELECT c.period, c.start_day, o.customer_id, o.order_id,\n    MAX(p.name = 'Driftpace Trail Runner') AS has_shoe,\n    MAX(p.category IN ('Tents', 'Sleep', 'Packs')) AS has_big_gear\n  FROM checkpoints c\n  JOIN orders o ON o.ordered_on < c.start_day AND o.ordered_on >= date(c.start_day, '-270 days')\n  JOIN order_items i USING (order_id)\n  JOIN products p USING (product_id)\n  GROUP BY c.period, o.order_id\n), regulars AS MATERIALIZED (\n  SELECT period, start_day, customer_id,\n    CASE WHEN MAX(has_big_gear) = 0 AND SUM(has_shoe) >= 2 THEN 'Runners: shoe twice or more'\n         WHEN MAX(has_big_gear) = 0 AND SUM(has_shoe) = 1 THEN 'Runners: shoe once'\n         WHEN MAX(has_big_gear) = 0 THEN 'No shoe, no big gear'\n         ELSE 'Buys tents, sleep gear or packs' END AS customer_group\n  FROM history\n  GROUP BY period, start_day, customer_id\n  HAVING COUNT(*) >= 3\n), last_90 AS MATERIALIZED (\n  SELECT DISTINCT c.period, o.customer_id\n  FROM checkpoints c JOIN orders o ON o.ordered_on >= c.start_day AND o.ordered_on < date(c.start_day, '+90 days')\n), grouped AS MATERIALIZED (\n  SELECT customer_group,\n    SUM(period = 'before') AS regulars_before, SUM(period = 'now') AS regulars_now,\n    SUM(period = 'before' AND l.customer_id IS NULL) AS quiet_before,\n    SUM(period = 'now' AND l.customer_id IS NULL) AS quiet_now\n  FROM regulars r LEFT JOIN last_90 l USING (period, customer_id)\n  GROUP BY customer_group\n), measured AS (\n  SELECT *, 100.0 * quiet_before / regulars_before AS pct_before,\n    quiet_now - 1.0 * regulars_now * quiet_before / regulars_before AS extra\n  FROM grouped\n)\nSELECT customer_group, regulars_before, regulars_now, quiet_now,\n  ROUND(pct_before, 1) AS quiet_pct_before,\n  ROUND(100.0 * quiet_now / regulars_now, 1) AS quiet_pct_now,\n  ROUND(extra) AS extra_lost,\n  ROUND(100.0 * extra / SUM(extra) OVER (), 1) AS share_of_extra_pct,\n  ROUND(SUM(extra) OVER ()) AS extra_lost_all,\n  ROUND(100.0 * SUM(CASE WHEN customer_group LIKE 'Runners%' THEN extra ELSE 0 END) OVER () / SUM(extra) OVER (), 1) AS all_runners_share_pct\nFROM measured\nORDER BY extra_lost DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "customer_group",
+          "y": [
+            "quiet_pct_before",
+            "quiet_pct_now"
+          ],
+          "unit": "percent",
+          "highlight": [
+            "Runners: shoe twice or more",
+            "Runners: shoe once"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 6,
+        "verdict": "cause",
+        "finding": "The timing fits. In October 2025, {{s6.r6.runners_ordering_pct|percent}} of these {{s6.r6.runners|number}} runners ordered. The shoe ran out on {{s6.r7.first_empty_day|date}}. In December only {{s6.r8.runners_ordering_pct|percent}} ordered. They stopped buying gels and socks too. Other regulars: {{s6.r8.other_regulars_ordering_pct|percent}}."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 7,
+        "verdict": "cause",
+        "finding": "Runners explain {{s7.r1.all_runners_share_pct|percent}} of the extra loss, about {{s7.r1.extra_lost_all|number}} customers above last year's rate. Regulars who buy tents, sleep gear or packs also slipped, from {{s7.r2.quiet_pct_before|percent}} to {{s7.r2.quiet_pct_now|percent}} quiet, a much smaller change."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "What were the lost runners worth each month, and is there a shoe to offer them?",
+        "sql": "WITH history AS MATERIALIZED (\n  SELECT o.customer_id, o.order_id,\n    MAX(p.name = 'Driftpace Trail Runner') AS has_shoe,\n    MAX(p.category IN ('Tents', 'Sleep', 'Packs')) AS has_big_gear\n  FROM orders o JOIN order_items i USING (order_id) JOIN products p USING (product_id)\n  WHERE o.ordered_on < '2026-01-30' AND o.ordered_on >= date('2026-01-30', '-270 days')\n  GROUP BY o.order_id\n), back AS MATERIALIZED (\n  SELECT DISTINCT customer_id FROM orders WHERE ordered_on >= '2026-01-30'\n), lost AS MATERIALIZED (\n  SELECT customer_id\n  FROM history\n  WHERE customer_id NOT IN (SELECT customer_id FROM back)\n  GROUP BY customer_id\n  HAVING COUNT(*) >= 3 AND MAX(has_big_gear) = 0 AND SUM(has_shoe) >= 1\n), bought AS MATERIALIZED (\n  SELECT CASE WHEN p.name IN ('Driftpace Trail Runner', 'Oat & Honey Energy Gels', 'Merino Trail Socks') THEN p.name ELSE 'Everything else' END AS product,\n    SUM(i.quantity * i.unit_price) / 6 AS revenue,\n    SUM(i.quantity * (i.unit_price - p.unit_cost)) / 6 AS profit\n  FROM lost JOIN orders o USING (customer_id) JOIN order_items i USING (order_id) JOIN products p USING (product_id)\n  WHERE o.ordered_on >= '2025-05-01' AND o.ordered_on < '2025-11-01'\n  GROUP BY 1\n), other_shoe AS MATERIALIZED (\n  SELECT p.product_id, p.list_price,\n    (SELECT units_on_hand FROM stock_daily s WHERE s.product_id = p.product_id ORDER BY day DESC LIMIT 1) AS stock\n  FROM products p WHERE p.name = 'Gritstone Trail Shoe'\n)\nSELECT b.product,\n  ROUND(b.revenue) AS revenue_per_month,\n  ROUND(b.profit) AS profit_per_month,\n  ROUND(100.0 * b.revenue / SUM(b.revenue) OVER (), 1) AS share_pct,\n  (SELECT COUNT(*) FROM lost) AS lost_runners,\n  ROUND(SUM(b.revenue) OVER ()) AS total_revenue_per_month,\n  ROUND(SUM(b.profit) OVER ()) AS total_profit_per_month,\n  ROUND(SUM(b.revenue) OVER () * 12) AS total_revenue_per_year,\n  ROUND(SUM(b.revenue) OVER () - SUM(CASE WHEN b.product = 'Driftpace Trail Runner' THEN b.revenue ELSE 0 END) OVER ()) AS other_items_per_month,\n  p.supplier, p.lead_time_days,\n  (SELECT MAX(placed_on) FROM purchase_orders po WHERE po.product_id = p.product_id) AS last_reorder,\n  g.list_price AS gritstone_price, g.stock AS gritstone_stock,\n  (SELECT COUNT(DISTINCT o.customer_id) FROM lost JOIN orders o USING (customer_id) JOIN order_items i USING (order_id)\n    WHERE i.product_id = g.product_id AND o.ordered_on >= '2025-11-17') AS lost_who_tried_gritstone\nFROM bought b CROSS JOIN other_shoe g LEFT JOIN products p ON p.name = b.product\nORDER BY revenue_per_month DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "revenue_per_month",
+            "profit_per_month"
+          ],
+          "unit": "usd",
+          "highlight": [
+            "Driftpace Trail Runner"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 8,
+        "verdict": "clue",
+        "finding": "The {{s8.r1.lost_runners|number}} lost runners spent about {{s8.r1.total_revenue_per_month|usd}} a month from May to October 2025. Only {{s8.r2.share_pct|percent}} of it was the shoe itself; the rest was mostly gels and socks. The nearest trail shoe, Gritstone, was not a replacement: {{s8.r1.lost_who_tried_gritstone|number}} of them has bought it since."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Is there an open delivery of either trail shoe?",
+        "sql": "SELECT p.name || ', ordered ' || po.placed_on AS delivery,\n  p.name AS product, po.units, po.placed_on, po.expected_on, po.received_on,\n  CASE WHEN po.received_on IS NULL THEN 'still open' ELSE 'received' END AS status,\n  (SELECT COALESCE(SUM(i.quantity), 0) FROM order_items i JOIN orders o USING (order_id)\n    WHERE i.product_id = p.product_id AND o.ordered_on >= '2025-05-01' AND o.ordered_on < '2025-11-01') / 6 AS units_sold_per_month_may_to_oct\nFROM purchase_orders po\nJOIN products p USING (product_id)\nWHERE p.name IN ('Driftpace Trail Runner', 'Gritstone Trail Shoe')\n  AND po.placed_on >= '2025-07-01'\nORDER BY p.name, po.placed_on DESC\nLIMIT 16",
+        "chart": {
+          "kind": "table",
+          "x": "delivery",
+          "y": [
+            "units"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 9,
+        "verdict": "clue",
+        "finding": "No more Driftpace pairs are on the way. The last reorder, on {{s9.r1.placed_on|date}} 2025, was only {{s9.r1.units|number}} pairs, while the shop sold about {{s9.r1.units_sold_per_month_may_to_oct|number}} a month. {{s9.r5.units|number}} pairs of the Gritstone trail shoe are due on {{s9.r5.expected_on|date}}, so there is something to offer."
+      }
+    },
+    {
+      "name": "answer",
+      "input": {
+        "answerable": true,
+        "headline": "We are losing our regular trail runners. The one running shoe they kept coming back for was dropped, and they stopped buying everything else too.",
+        "key_figures": [
+          {
+            "value": "{{s8.r1.lost_runners|number}}",
+            "label": "regular runners with no order in the last three months"
+          },
+          {
+            "value": "{{s8.r1.total_revenue_per_month|usd}}",
+            "label": "a month they spent with us, May to October 2025"
+          },
+          {
+            "value": "{{s7.r1.all_runners_share_pct|percent}}",
+            "label": "of the extra loss of regulars comes from runners"
+          }
+        ],
+        "explanation": "Of our regulars, {{s1.r13.quiet_pct|percent}} went quiet in the last three months, against {{s1.r1.quiet_pct|percent}} a year earlier. Most of the extra loss is runners who bought the Driftpace Trail Runner, energy gels and socks, and no tents, sleep gear or packs. The shoe first ran out on {{s6.r7.first_empty_day|date}} and was dropped on {{s4.r3.discontinued_on|date}}; the share of repeat shoe buyers ordering each month fell from {{s6.r6.runners_ordering_pct|percent}} in October to {{s6.r8.runners_ordering_pct|percent}} in December. The shoe was only {{s8.r2.share_pct|percent}} of what the lost runners spent, so dropping it also cost us about {{s8.r1.other_items_per_month|usd}} a month in other items.",
+        "actions": [
+          "Ask {{s8.r2.supplier|text}} this week whether the Driftpace or its successor can be supplied. If so, bring it back: delivery normally takes {{s8.r2.lead_time_days|number}} days, and we sold about {{s9.r1.units_sold_per_month_may_to_oct|number}} pairs a month.",
+          "If it cannot come back, choose a close replacement. Test the Gritstone on part of the list first, once {{s9.r5.units|number}} pairs arrive on {{s9.r5.expected_on|date}}. So far only {{s8.r1.lost_who_tried_gritstone|number}} lost runner has bought it.",
+          "Write to the {{s8.r1.lost_runners|number}} lost runners personally once there is a shoe to offer. Ask what they run in now, and include their usual gels and socks in the offer.",
+          "Before dropping any product, check what its repeat buyers spend on everything else, not only what the product itself sells."
+        ],
+        "caveat": "The link to the shoe rests on timing and on who left; nobody was asked. The data does not say why the shoe was dropped. \"Lost\" means a regular with three or more orders in nine months, then none for three months; some may return. The monthly value assumes they would have kept spending as before.",
+        "follow_ups": [
+          "Which other products do repeat buyers depend on in the same way?",
+          "Why are regulars who buy tents, sleep gear or packs also slipping a little?",
+          "Which regulars bought the shoe but stayed, and what do they buy now?"
+        ]
+      }
+    }
+  ],
+  "rejected": 2
+}

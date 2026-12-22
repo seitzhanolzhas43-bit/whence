@@ -1,0 +1,276 @@
+{
+  "meta": {
+    "model": "claude-opus-5-6",
+    "recordedAt": "2026-12-22"
+  },
+  "question": "Do our discount codes pay off?",
+  "calls": [
+    {
+      "name": "run_query",
+      "input": {
+        "question": "What does each code sell, cost us in discounts and leave as profit?",
+        "sql": "WITH o AS (\n  SELECT o.order_id, o.ordered_on, COALESCE(o.discount_code, 'No code') AS code,\n    o.ordered_on = c.acquired_on AS is_first,\n    SUM(i.quantity * i.unit_price) AS revenue,\n    SUM(i.quantity * p.list_price) AS list_value,\n    SUM(i.quantity * p.unit_cost) AS cost\n  FROM orders o\n  JOIN customers c ON c.customer_id = o.customer_id\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY o.order_id\n)\nSELECT code,\n  COUNT(*) AS orders,\n  MIN(ordered_on) AS first_used,\n  MAX(ordered_on) AS last_used,\n  COUNT(DISTINCT ordered_on) AS days_used,\n  ROUND(SUM(revenue)) AS revenue,\n  ROUND(SUM(list_value - revenue)) AS discount_given,\n  ROUND(100.0 * SUM(list_value - revenue) / SUM(list_value), 1) AS discount_pct,\n  ROUND(SUM(revenue - cost)) AS gross_profit,\n  ROUND(100.0 * SUM(revenue - cost) / SUM(revenue), 1) AS margin_pct,\n  ROUND(AVG(revenue), 2) AS revenue_per_order,\n  ROUND(AVG(list_value), 2) AS list_value_per_order,\n  ROUND(AVG(revenue - cost), 2) AS profit_per_order,\n  ROUND(100.0 * AVG(is_first), 1) AS first_order_pct\nFROM o\nGROUP BY code\nORDER BY discount_given DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "code",
+          "y": [
+            "discount_given",
+            "gross_profit"
+          ],
+          "unit": "usd",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 1,
+        "verdict": "clue",
+        "finding": "The codes do three different jobs, so one average would mislead. WELCOME15 gave away the most, {{s1.r1.discount_given|usd}}, and only on first orders. BUNDLE10 goes with big orders, {{s1.r2.list_value_per_order|usd}} before discount against {{s1.r4.list_value_per_order|usd}} without a code. CLEAR30 is a small January code. Every code still sells above what the goods cost us."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Do new customers who used WELCOME15 come back as often as those who paid full price?",
+        "sql": "WITH v AS (\n  SELECT o.order_id, o.customer_id, o.ordered_on, o.channel, o.discount_code,\n    SUM(i.quantity * i.unit_price) AS revenue,\n    SUM(i.quantity * p.list_price) AS list_value,\n    SUM(i.quantity * (i.unit_price - p.unit_cost)) AS profit\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY o.order_id\n),\nf AS (\n  SELECT c.customer_id, c.acquired_on, c.acquired_via, MIN(v.order_id) AS order_id\n  FROM customers c\n  JOIN v ON v.customer_id = c.customer_id AND v.ordered_on = c.acquired_on\n  WHERE c.acquired_on BETWEEN '2024-05-01' AND '2025-04-30'\n  GROUP BY c.customer_id\n),\ny AS (\n  SELECT f.customer_id, f.acquired_via, COALESCE(fv.discount_code, 'No code') AS first_code,\n    fv.profit AS first_profit, fv.list_value AS first_list,\n    COUNT(l.order_id) AS later_orders,\n    COALESCE(SUM(l.profit), 0) AS later_profit,\n    COALESCE(SUM(l.discount_code IS NOT NULL), 0) AS later_code_orders\n  FROM f\n  JOIN v fv ON fv.order_id = f.order_id\n  LEFT JOIN v l ON l.customer_id = f.customer_id AND l.order_id <> f.order_id\n    AND l.ordered_on <= DATE(f.acquired_on, '+365 days')\n  GROUP BY f.customer_id\n),\ng AS (\n  SELECT 'All channels' AS channel, * FROM y\n  UNION ALL\n  SELECT acquired_via, * FROM y\n)\nSELECT channel || ' - ' || first_code AS buyer_group,\n  COUNT(*) AS new_customers,\n  ROUND(100.0 * AVG(later_orders > 0), 1) AS came_back_pct,\n  ROUND(AVG(later_orders), 2) AS later_orders_each,\n  ROUND(AVG(first_list), 2) AS first_order_list_value,\n  ROUND(AVG(first_profit), 2) AS first_order_profit,\n  ROUND(AVG(later_profit), 2) AS later_profit_each,\n  ROUND(AVG(first_profit + later_profit), 2) AS one_year_profit_each,\n  ROUND(100.0 * SUM(later_code_orders) / NULLIF(SUM(later_orders), 0), 1) AS later_orders_with_code_pct\nFROM g\nWHERE first_code IN ('No code', 'WELCOME15')\nGROUP BY channel, first_code\nORDER BY channel = 'All channels' DESC, channel, first_code",
+        "chart": {
+          "kind": "bar",
+          "x": "buyer_group",
+          "y": [
+            "came_back_pct"
+          ],
+          "unit": "percent",
+          "highlight": [
+            "All channels - WELCOME15"
+          ]
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Is BUNDLE10 making orders bigger, or just rewarding orders that were big anyway?",
+        "sql": "WITH v AS (\n  SELECT o.order_id, COALESCE(o.discount_code, 'No code') AS code,\n    COUNT(*) AS products,\n    SUM(i.quantity) AS units,\n    SUM(i.quantity * p.list_price) AS list_value,\n    SUM(i.quantity * (i.unit_price - p.unit_cost)) AS profit\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY o.order_id\n)\nSELECT MIN(products, 4) || CASE WHEN products >= 4 THEN '+' ELSE '' END || ' products - ' || code AS order_group,\n  COUNT(*) AS orders,\n  ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (PARTITION BY code), 1) AS share_of_code_orders_pct,\n  ROUND(AVG(units), 2) AS units_per_order,\n  ROUND(AVG(list_value), 2) AS list_value_per_order,\n  ROUND(MIN(list_value), 2) AS smallest_list_value,\n  ROUND(AVG(profit), 2) AS profit_per_order\nFROM v\nWHERE code IN ('No code', 'BUNDLE10')\nGROUP BY MIN(products, 4), code\nORDER BY MIN(products, 4), code",
+        "chart": {
+          "kind": "bar",
+          "x": "order_group",
+          "y": [
+            "list_value_per_order",
+            "profit_per_order"
+          ],
+          "unit": "usd",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 2,
+        "verdict": "clue",
+        "finding": "Within a year of their first order, {{s2.r2.came_back_pct|percent}} of WELCOME15 customers bought again, against {{s2.r1.came_back_pct|percent}} of those who started at full price. One-year profit per customer is {{s2.r2.one_year_profit_each|usd}} against {{s2.r1.one_year_profit_each|usd}}. The gap shows up in every channel, so where the visitors came from does not explain it."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 3,
+        "verdict": "clue",
+        "finding": "With the same number of different products, a BUNDLE10 order is not bigger: three-product orders come to {{s3.r5.list_value_per_order|usd}} before discount with the code and {{s3.r6.list_value_per_order|usd}} without. The mix differs, though: {{s3.r5.share_of_code_orders_pct|percent}} of code orders hold three products, against {{s3.r6.share_of_code_orders_pct|percent}} of orders without a code."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "How many items do people buy with BUNDLE10 and without any code?",
+        "sql": "WITH v AS (\n  SELECT o.order_id, o.discount_code AS code,\n    SUM(i.quantity) AS units,\n    SUM(i.quantity * p.list_price) AS list_value,\n    SUM(i.quantity * (p.list_price - p.unit_cost)) AS full_price_profit,\n    SUM(i.quantity * (i.unit_price - p.unit_cost)) AS profit\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY o.order_id\n)\nSELECT CASE WHEN units >= 5 THEN '5 or more' ELSE CAST(units AS TEXT) END AS items_in_order,\n  SUM(code IS NULL) AS no_code_orders,\n  SUM(COALESCE(code, '') = 'BUNDLE10') AS bundle10_orders,\n  SUM(COALESCE(code, '') = 'WELCOME15') AS welcome15_orders,\n  ROUND(100.0 * SUM(COALESCE(code, '') = 'BUNDLE10') / COUNT(*), 1) AS bundle10_share_pct,\n  ROUND(AVG(CASE WHEN code IS NULL THEN list_value END), 2) AS no_code_list_value,\n  ROUND(AVG(CASE WHEN code = 'BUNDLE10' THEN list_value END), 2) AS bundle10_list_value,\n  ROUND(AVG(CASE WHEN code IS NULL THEN profit END), 2) AS no_code_profit,\n  ROUND(AVG(CASE WHEN code = 'BUNDLE10' THEN profit END), 2) AS bundle10_profit,\n  ROUND(AVG(CASE WHEN code = 'BUNDLE10' THEN full_price_profit END), 2) AS bundle10_profit_before_discount\nFROM v\nGROUP BY MIN(units, 5)\nORDER BY MIN(units, 5)",
+        "chart": {
+          "kind": "bar",
+          "x": "items_in_order",
+          "y": [
+            "no_code_orders",
+            "bundle10_orders"
+          ],
+          "unit": "number",
+          "highlight": [
+            "3"
+          ]
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "When more newcomers use WELCOME15, do we win more new customers?",
+        "sql": "WITH n AS (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n    COUNT(DISTINCT o.customer_id) AS new_customers,\n    COUNT(DISTINCT CASE WHEN o.discount_code = 'WELCOME15' THEN o.customer_id END) AS with_welcome15\n  FROM orders o\n  JOIN customers c ON c.customer_id = o.customer_id AND c.acquired_on = o.ordered_on\n  GROUP BY month\n),\nt AS (\n  SELECT substr(day, 1, 7) AS month, SUM(sessions) AS visits\n  FROM traffic_daily\n  GROUP BY month\n)\nSELECT n.month,\n  t.visits,\n  n.new_customers,\n  n.with_welcome15,\n  ROUND(100.0 * n.with_welcome15 / n.new_customers, 1) AS welcome15_share_pct,\n  ROUND(100.0 * n.new_customers / t.visits, 2) AS new_customers_per_100_visits\nFROM n\nJOIN t ON t.month = n.month\nORDER BY n.month",
+        "chart": {
+          "kind": "line",
+          "x": "month",
+          "y": [
+            "new_customers",
+            "with_welcome15"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Did the January CLEAR30 sale clear products that were slow or being dropped?",
+        "sql": "WITH lines AS (\n  SELECT o.ordered_on, o.discount_code AS code, i.quantity, i.unit_price, p.*,\n    i.unit_price < p.list_price * 0.75 AS at_30_off\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n),\ncleared AS (\n  SELECT DISTINCT product_id FROM lines WHERE code = 'CLEAR30' AND at_30_off\n)\nSELECT l.name AS product, l.category,\n  l.discontinued_on,\n  SUM(CASE WHEN code = 'CLEAR30' AND at_30_off THEN quantity ELSE 0 END) AS units_at_30_off,\n  ROUND(SUM(CASE WHEN code = 'CLEAR30' AND at_30_off THEN quantity * (unit_price - unit_cost) ELSE 0 END)) AS profit_at_30_off,\n  SUM(CASE WHEN substr(ordered_on, 1, 7) = '2024-12' THEN quantity ELSE 0 END) AS dec_2024,\n  SUM(CASE WHEN substr(ordered_on, 1, 7) = '2025-01' THEN quantity ELSE 0 END) AS jan_2025,\n  SUM(CASE WHEN substr(ordered_on, 1, 7) = '2025-02' THEN quantity ELSE 0 END) AS feb_2025,\n  SUM(CASE WHEN substr(ordered_on, 1, 7) = '2025-12' THEN quantity ELSE 0 END) AS dec_2025,\n  SUM(CASE WHEN substr(ordered_on, 1, 7) = '2026-01' THEN quantity ELSE 0 END) AS jan_2026,\n  SUM(CASE WHEN substr(ordered_on, 1, 7) = '2026-02' THEN quantity ELSE 0 END) AS feb_2026\nFROM lines l\nWHERE l.product_id IN (SELECT product_id FROM cleared)\nGROUP BY l.product_id\nORDER BY units_at_30_off DESC\nLIMIT 25",
+        "chart": {
+          "kind": "bar",
+          "x": "product",
+          "y": [
+            "units_at_30_off"
+          ],
+          "unit": "number",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Do WELCOME15 customers who came through ads earn back what the ads cost?",
+        "sql": "WITH v AS (\n  SELECT o.order_id, o.customer_id, o.ordered_on, o.channel, o.discount_code,\n    SUM(i.quantity * (i.unit_price - p.unit_cost)) AS profit\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY o.order_id\n),\nw AS (\n  SELECT c.customer_id, c.acquired_via AS channel,\n    SUM(v.profit) AS year_profit\n  FROM customers c\n  JOIN orders f ON f.customer_id = c.customer_id AND f.ordered_on = c.acquired_on AND f.discount_code = 'WELCOME15'\n  JOIN v ON v.customer_id = c.customer_id AND v.ordered_on <= DATE(c.acquired_on, '+365 days')\n  WHERE c.acquired_on BETWEEN '2024-05-01' AND '2025-04-30'\n  GROUP BY c.customer_id\n),\ns AS (\n  SELECT channel,\n    CASE WHEN day <= '2025-04-30' THEN 'May 2024 to Apr 2025' ELSE 'May 2025 to Apr 2026' END AS period,\n    SUM(ad_spend) AS ad_spend\n  FROM traffic_daily\n  WHERE channel IN ('Paid search', 'Social ads')\n  GROUP BY channel, period\n),\nn AS (\n  SELECT channel,\n    CASE WHEN ordered_on <= '2025-04-30' THEN 'May 2024 to Apr 2025' ELSE 'May 2025 to Apr 2026' END AS period,\n    COUNT(*) AS orders,\n    COUNT(DISTINCT CASE WHEN ordered_on = (SELECT acquired_on FROM customers c WHERE c.customer_id = o.customer_id) THEN customer_id END) AS new_customers\n  FROM orders o\n  GROUP BY channel, period\n)\nSELECT s.channel || ', ' || s.period AS ads,\n  ROUND(s.ad_spend) AS ad_spend,\n  n.new_customers,\n  ROUND(s.ad_spend / n.new_customers, 2) AS ad_cost_per_new_customer,\n  ROUND(s.ad_spend / n.orders, 2) AS ad_cost_per_order,\n  ROUND((SELECT AVG(year_profit) FROM w WHERE w.channel = s.channel), 2) AS welcome15_one_year_profit\nFROM s\nJOIN n ON n.channel = s.channel AND n.period = s.period\nORDER BY s.channel, s.period",
+        "chart": {
+          "kind": "bar",
+          "x": "ads",
+          "y": [
+            "ad_cost_per_new_customer",
+            "welcome15_one_year_profit"
+          ],
+          "unit": "usd",
+          "highlight": []
+        }
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "Did clothing sell faster in January, when CLEAR30 was running?",
+        "sql": "WITH m AS (\n  SELECT substr(o.ordered_on, 1, 7) AS month,\n    SUM(CASE WHEN p.category = 'Clothing' THEN i.quantity ELSE 0 END) AS clothing_units,\n    SUM(CASE WHEN p.category <> 'Clothing' THEN i.quantity ELSE 0 END) AS other_units,\n    SUM(CASE WHEN p.category = 'Clothing' AND o.discount_code = 'CLEAR30' THEN i.quantity ELSE 0 END) AS clear30_units,\n    COUNT(DISTINCT o.ordered_on) AS days\n  FROM orders o\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  WHERE substr(o.ordered_on, 1, 7) IN ('2024-12', '2025-01', '2025-02', '2025-12', '2026-01', '2026-02')\n  GROUP BY month\n)\nSELECT month,\n  clothing_units,\n  clear30_units,\n  ROUND(1.0 * clothing_units / days, 1) AS clothing_units_per_day,\n  ROUND(1.0 * other_units / days, 1) AS other_units_per_day,\n  ROUND(100.0 * clothing_units / (clothing_units + other_units), 1) AS clothing_share_pct\nFROM m\nORDER BY month",
+        "chart": {
+          "kind": "bar",
+          "x": "month",
+          "y": [
+            "clothing_units_per_day"
+          ],
+          "unit": "number",
+          "highlight": [
+            "2025-01",
+            "2026-01"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 4,
+        "verdict": "clue",
+        "finding": "BUNDLE10 only appears on orders of three or more items. A three-item order leaves {{s4.r3.bundle10_profit|usd}} with the code, against {{s4.r2.no_code_profit|usd}} for a two-item order at full price, so a real third item does pay. But {{s4.r3.no_code_orders|number}} three-item orders were placed with no code at all, so many people buy three anyway."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 5,
+        "verdict": "clue",
+        "finding": "WELCOME15 has run every month, used by roughly a third of new customers: {{s5.r1.welcome15_share_pct|percent}} in {{s5.r1.month|month}} and {{s5.r24.welcome15_share_pct|percent}} in {{s5.r24.month|month}}. New customers per hundred visits did not rise over that time. There is no month without the code to compare with, so its pull on newcomers has never been measured."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 6,
+        "verdict": "ruled_out",
+        "finding": "CLEAR30 is not clearing leftovers. It went only to six clothing products, and none of them is being dropped. The top one, the {{s6.r1.product|text}}, had already sold {{s6.r1.dec_2025|number}} units in December 2025, before the sale."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 7,
+        "verdict": "ruled_out",
+        "finding": "Ad costs do not wipe out the profit on these customers. A new customer from paid search costs about {{s7.r2.ad_cost_per_new_customer|usd}} in ads and one from social ads {{s7.r4.ad_cost_per_new_customer|usd}}. WELCOME15 customers from those channels leave {{s7.r2.welcome15_one_year_profit|usd}} and {{s7.r4.welcome15_one_year_profit|usd}} in their first year."
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 8,
+        "verdict": "cause",
+        "finding": "The CLEAR30 sale left no bump. Clothing sold {{s8.r5.clothing_units_per_day|number}} units a day in January 2026, between {{s8.r4.clothing_units_per_day|number}} in December and {{s8.r6.clothing_units_per_day|number}} in February, when there was no sale. The winter before looks the same. It mostly cut the price on clothes that were selling anyway."
+      }
+    },
+    {
+      "name": "run_query",
+      "input": {
+        "question": "How many extra sales does each code need to pay for itself, and does it get them?",
+        "sql": "WITH v AS (\n  SELECT o.order_id, o.ordered_on, COALESCE(o.discount_code, 'No code') AS code,\n    o.ordered_on = c.acquired_on AS is_first,\n    SUM(i.quantity) AS units,\n    SUM(i.quantity * (p.list_price - i.unit_price)) AS discount,\n    SUM(i.quantity * (i.unit_price - p.unit_cost)) AS profit\n  FROM orders o\n  JOIN customers c ON c.customer_id = o.customer_id\n  JOIN order_items i ON i.order_id = o.order_id\n  JOIN products p ON p.product_id = i.product_id\n  GROUP BY o.order_id\n),\nb AS (\n  SELECT\n    AVG(CASE WHEN code = 'No code' AND units = 2 THEN profit END) AS two_item_profit,\n    1.0 * SUM(code = 'WELCOME15' AND units >= 3) / SUM(code = 'WELCOME15') AS big_natural,\n    1.0 * SUM(is_first AND code IN ('No code', 'BUNDLE10') AND units >= 3)\n      / SUM(is_first AND code IN ('No code', 'BUNDLE10')) AS big_offered,\n    1.0 * SUM(is_first AND code = 'BUNDLE10')\n      / SUM(is_first AND code IN ('No code', 'BUNDLE10')) AS bundle_used\n  FROM v\n),\nk AS (\n  SELECT code, COUNT(*) AS orders, SUM(discount) AS discount, SUM(profit) AS profit,\n    SUM(CASE WHEN ordered_on > '2025-04-30' THEN discount ELSE 0 END) AS discount_last_year,\n    CASE WHEN code = 'BUNDLE10' THEN (SELECT two_item_profit FROM b) ELSE 0 END AS otherwise_profit,\n    CASE code\n      WHEN 'BUNDLE10' THEN (SELECT MAX(0, big_offered - big_natural) / bundle_used FROM b)\n      WHEN 'CLEAR30' THEN 0.0\n    END AS extra_share\n  FROM v\n  WHERE code <> 'No code'\n  GROUP BY code\n)\nSELECT code,\n  ROUND(discount_last_year) AS discount_last_12_months,\n  ROUND(discount / orders, 2) AS discount_per_order,\n  ROUND(profit / orders - otherwise_profit, 2) AS gain_per_extra_sale,\n  ROUND(100.0 * discount / (discount + profit - orders * otherwise_profit), 1) AS extra_needed_pct,\n  ROUND(100.0 * extra_share, 1) AS extra_estimated_pct,\n  ROUND(ABS(orders * (extra_share * (profit / orders - otherwise_profit) - (1 - extra_share) * discount / orders))) AS estimated_net_loss,\n  CASE WHEN extra_share * (profit / orders - otherwise_profit) < (1 - extra_share) * discount / orders THEN 'loss'\n    WHEN extra_share IS NULL THEN 'not known' ELSE 'gain' END AS estimated_result,\n  CASE WHEN code = 'BUNDLE10' THEN ROUND(100.0 * (SELECT big_offered FROM b), 1) END AS big_orders_when_offered_pct,\n  CASE WHEN code = 'BUNDLE10' THEN ROUND(100.0 * (SELECT big_natural FROM b), 1) END AS big_orders_without_it_pct\nFROM k\nORDER BY discount DESC",
+        "chart": {
+          "kind": "bar",
+          "x": "code",
+          "y": [
+            "extra_needed_pct",
+            "extra_estimated_pct"
+          ],
+          "unit": "percent",
+          "highlight": [
+            "CLEAR30",
+            "BUNDLE10"
+          ]
+        }
+      }
+    },
+    {
+      "name": "record_finding",
+      "input": {
+        "step": 9,
+        "verdict": "cause",
+        "finding": "BUNDLE10 breaks even only if it makes {{s9.r2.extra_needed_pct|percent}} of its orders bigger. My estimate is {{s9.r2.extra_estimated_pct|percent}}: newcomers buy three or more items almost as often without it. WELCOME15 needs {{s9.r1.extra_needed_pct|percent}} truly extra buyers, which nobody has tested."
+      }
+    },
+    {
+      "name": "answer",
+      "input": {
+        "answerable": true,
+        "headline": "Mostly no: BUNDLE10 and CLEAR30 appear to lose money, and WELCOME15, the most expensive code, has never been shown to pay off.",
+        "key_figures": [
+          {
+            "value": "{{s9.r2.estimated_net_loss|usd}}",
+            "label": "Estimated two-year loss on BUNDLE10"
+          },
+          {
+            "value": "{{s9.r3.estimated_net_loss|usd}}",
+            "label": "Estimated loss on CLEAR30 over two January sales"
+          },
+          {
+            "value": "{{s9.r1.extra_needed_pct|percent}}",
+            "label": "WELCOME15 buyers who must be truly extra to break even"
+          }
+        ],
+        "explanation": "A code pays only if it brings sales you would not have had. BUNDLE10 mostly rewards people who would have bought three items anyway: about {{s9.r2.extra_estimated_pct|percent}} of its orders look bigger because of it, and it needs {{s9.r2.extra_needed_pct|percent}}. CLEAR30 gave {{s1.r3.discount_given|usd}} off clothing that sold no faster in January than in the months around it. WELCOME15 cost {{s1.r1.discount_given|usd}} over two years. Its customers are profitable, but only {{s2.r2.came_back_pct|percent}} came back within a year, against {{s2.r1.came_back_pct|percent}} of those who started at full price.",
+        "actions": [
+          "Test WELCOME15 first: hide it from a random half of new visitors for about two months. Keep it only if the half that sees it leaves more profit per visitor after the discount.",
+          "Stop BUNDLE10 in its current form. If you want a bundle offer, take the discount off the third item only, not the whole order.",
+          "Skip the CLEAR30 sale next January. Use it only for products you are dropping or have too many of, not the whole clothing range.",
+          "Whatever you decide on WELCOME15, give its buyers a reason to come back, such as an email about matching gear a few weeks later, without another code."
+        ],
+        "caveat": "The welcome and bundle codes ran the whole time, so there is no clean before and after. The two losses are my estimates. The BUNDLE10 one is rough: it compares first orders with those of WELCOME15 users, who may shop differently. The return gap may reflect who uses the code, not what the code does.",
+        "follow_ups": [
+          "What do full-price customers buy first that WELCOME15 customers do not?",
+          "Which products do people most often buy together without a code?",
+          "Which products have too much stock and could use a real clearance sale?"
+        ]
+      }
+    }
+  ],
+  "rejected": 2
+}

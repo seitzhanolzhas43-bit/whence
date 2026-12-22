@@ -1,0 +1,55 @@
+@import "tailwindcss";
+@import "@fontsource-variable/schibsted-grotesk";
+@import "@fontsource-variable/jetbrains-mono";
+
+@theme {
+  --font-sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --color-ink: #10241c;
+  --color-soft: #52645b;
+  --color-line: #d8e2dc;
+  --color-mist: #f1f6f3;
+  --color-pine: #0d3b2e;
+  --color-pine-light: #1b5342;
+  --color-pale: #bcd6ca;
+  --color-leaf: #0b7a5e;
+  --color-mark: #ffd84d;
+  --color-mark-wash: #fff3c4;
+  --color-alert: #a5321c;
+}
+
+body { background: #fff; color: var(--color-ink); }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--color-leaf); outline-offset: 2px; }
+.on-pine :focus-visible { outline-color: var(--color-mark); }
+
+/* A figure in the text and the cell it comes from wear the same marker. */
+.figure { background: linear-gradient(transparent 62%, var(--color-mark) 62%); font-weight: 600; padding: 0 1px; border-radius: 2px; white-space: nowrap; cursor: pointer; }
+.figure:hover, .figure[aria-pressed="true"] { background: var(--color-mark); }
+/* A name taken from a cell is linked too, but quietly. */
+.name { cursor: pointer; text-decoration: underline dotted var(--color-soft); text-underline-offset: 3px; border-radius: 2px; }
+.name:hover, .name[aria-pressed="true"] { background: var(--color-mark); text-decoration: none; }
+.cell-cited { background: var(--color-mark); font-weight: 600; animation: cited 0.9s ease-out; }
+@keyframes cited { 0%, 40% { box-shadow: 0 0 0 6px var(--color-mark); } 100% { box-shadow: 0 0 0 0 var(--color-mark); } }
+
+.rise { animation: rise 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+.grow-x { transform-origin: left; animation: grow-x 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes grow-x { from { transform: scaleX(0); } }
+.draw { stroke-dasharray: 1; animation: draw 0.8s ease-out both; }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+
+/* SQL */
+.sql { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; tab-size: 2; white-space: pre; }
+.sql-keyword { color: #0b6b9a; font-weight: 600; }
+.sql-string { color: #9a4a00; }
+.sql-number { color: #6a3fb5; }
+.sql-comment { color: #6d7f76; }
+
+dialog::backdrop { background: rgb(13 59 46 / 0.6); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
